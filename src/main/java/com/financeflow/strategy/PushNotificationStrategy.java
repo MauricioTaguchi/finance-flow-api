@@ -11,7 +11,7 @@ public class PushNotificationStrategy implements NotificationStrategy {
 
     @Override
     public void send(Transaction transaction) {
-        LOGGER.info("[PUSH] Transação cadastrada com sucesso: {}", transaction.getDescription());
+        LOGGER.info("[PUSH] Notificação simulada após confirmação da transação.");
     }
 
     @Override

@@ -113,7 +113,7 @@ curl 'http://localhost:8080/transactions/<TRANSACTION_ID>' \
 | Rotacionar | `POST /admin/principals/{id}/rotate-token` | preserva UUID e propriedade, invalida token antigo, entrega novo segredo e reativa a conta |
 | Revogar | `POST /admin/principals/{id}/revoke` | desativa a conta e remove a credencial utilizável |
 
-Todas essas operações exigem o papel `ADMIN`. Não há `PATCH` de atividade nem acesso financeiro global implícito.
+Todas essas operações exigem o papel `ADMIN`. Informe `role` por nome, como `USER` ou `ADMIN`. A API rejeita códigos numéricos com HTTP 400 para evitar que a ordem interna dos papéis determine as permissões de uma nova conta. Não há `PATCH` de atividade nem acesso financeiro global implícito.
 
 ```bash
 curl --request POST 'http://localhost:8080/admin/principals/<PRINCIPAL_UUID>/rotate-token' \
@@ -157,6 +157,16 @@ Configure URL, usuário e credencial de modo seguro na instalação Flyway usada
 
 `owner_id` pode permanecer nulo nos registros legados. Esses dados ficam em **quarentena lógica**: continuam armazenados, mas as consultas autenticadas não os retornam. Isso não é anonimização, eliminação nem comprovação de quem é o titular. Não há atribuição automática ao administrador, distribuição por nome ou reivindicação de propriedade pela API. Qualquer futura reatribuição exige comprovação externa, revisão específica e procedimento próprio; ela está fora desta migração.
 
+### Ensaio da migração com dados sintéticos
+
+Na raiz do projeto, execute `mvn -Dtest=SchemaMigrationTest,AccessControlIntegrationTest test` com JDK 17. No PowerShell, use `.\mvnw.cmd "-Dtest=SchemaMigrationTest,AccessControlIntegrationTest" test`.
+
+`SchemaMigrationTest` cria um arquivo H2 temporário com o esquema V1 e uma transação sintética. O teste confirma a recusa da migração sem histórico, executa o baseline explícito nessa cópia e aplica V2. Ao reabrir o arquivo, verifica que nenhuma migração é repetida e que o registro conserva os campos originais e continua sem proprietário. O ensaio não atesta a compatibilidade de uma instalação externa.
+
+`AccessControlIntegrationTest` usa outro banco H2 em memória. Confere o isolamento das contas, a quarentena de transações legadas, a troca de credenciais e o conteúdo dos logs das notificações.
+
 ## Limites de privacidade
 
-Autenticação e consultas por proprietário reduzem exposição entre contas, mas não implementam o restante de um programa de privacidade. Os logs de notificação simulada permanecem como antes. Avisos de finalidade, política versionada, registro de ciência/consentimento, exportação e eliminação por titular, retenção de logs/backups e inventário de destinatários não são entregues por este incremento.
+As notificações simuladas registram apenas o canal e uma mensagem fixa. Logs antigos podem conter descrições e valores financeiros. Restrinja o acesso a esses arquivos e avalie a retenção conforme as obrigações aplicáveis. A mudança preserva os registros existentes.
+
+Avisos de finalidade, política versionada, registro de ciência ou consentimento, exportação e eliminação por titular, retenção de logs e backups e inventário de destinatários continuam fora do escopo desta etapa.

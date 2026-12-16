@@ -11,8 +11,7 @@ public class SmsNotificationStrategy implements NotificationStrategy {
 
     @Override
     public void send(Transaction transaction) {
-        LOGGER.info("[SMS] Nova transação: {} - R$ {}",
-                transaction.getDescription(), transaction.getValue());
+        LOGGER.info("[SMS] Notificação simulada após confirmação da transação.");
     }
 
     @Override

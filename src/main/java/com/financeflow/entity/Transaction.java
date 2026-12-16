@@ -9,6 +9,7 @@ import jakarta.persistence.Table;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
@@ -56,7 +57,8 @@ public class Transaction {
         this.description = description.trim();
         this.value = value.setScale(2, java.math.RoundingMode.HALF_UP);
         this.category = category.trim().toUpperCase(java.util.Locale.ROOT);
-        this.createdAt = createdAt == null ? LocalDateTime.now() : createdAt;
+        // Match TIMESTAMP(6) so the creation response and later reads agree.
+        this.createdAt = (createdAt == null ? LocalDateTime.now() : createdAt).truncatedTo(ChronoUnit.MICROS);
     }
 
     public Long getId() {

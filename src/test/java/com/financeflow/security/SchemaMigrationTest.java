@@ -3,11 +3,48 @@ package com.financeflow.security;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
+import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.util.UUID;
 import static org.assertj.core.api.Assertions.*;
 
 class SchemaMigrationTest {
+    @Test void explicitBaselinePreservesLegacyDataAcrossRestarts(@TempDir Path directory) throws Exception {
+        String url = "jdbc:h2:file:" + directory.resolve("legacy").toAbsolutePath();
+        try (var connection = DriverManager.getConnection(url, "sa", ""); var sql = connection.createStatement()) {
+            // Create a known V1 schema without any Flyway history, as in an existing installation.
+            ScriptUtils.executeSqlScript(connection,
+                new ClassPathResource("db/migration/V1__legacy_transaction_schema.sql"));
+            sql.executeUpdate("""
+                INSERT INTO transactions (description, transaction_value, category, created_at)
+                VALUES ('original', 12.34, 'TEST', TIMESTAMP '2024-01-02 10:30:00')
+                """);
+        }
+
+        Flyway migration = Flyway.configure().dataSource(url, "sa", "").baselineVersion("1").load();
+        assertThatThrownBy(migration::migrate).isInstanceOf(FlywayException.class);
+        migration.baseline();
+        assertThat(migration.migrate().migrationsExecuted).isEqualTo(1);
+
+        Flyway restarted = Flyway.configure().dataSource(url, "sa", "").load();
+        assertThat(restarted.migrate().migrationsExecuted).isZero();
+        restarted.validate();
+        try (var connection = DriverManager.getConnection(url, "sa", ""); var sql = connection.createStatement()) {
+            var legacy = sql.executeQuery("SELECT * FROM transactions");
+            assertThat(legacy.next()).isTrue();
+            assertThat(legacy.getLong("id")).isEqualTo(1L);
+            assertThat(legacy.getString("description")).isEqualTo("original");
+            assertThat(legacy.getBigDecimal("transaction_value")).isEqualByComparingTo("12.34");
+            assertThat(legacy.getString("category")).isEqualTo("TEST");
+            assertThat(legacy.getTimestamp("created_at").toLocalDateTime()).isEqualTo("2024-01-02T10:30:00");
+            assertThat(legacy.getObject("owner_id")).isNull();
+            assertThat(legacy.next()).isFalse();
+        }
+    }
+
     @Test void freshDatabaseAndManagedLegacyMigrationPreserveQuarantine() throws Exception {
         String url = "jdbc:h2:mem:migration-" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
         Flyway.configure().dataSource(url, "sa", "").target("1").load().migrate();

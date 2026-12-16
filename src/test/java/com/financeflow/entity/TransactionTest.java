@@ -3,6 +3,7 @@ package com.financeflow.entity;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -17,6 +18,13 @@ class TransactionTest {
         assertThat(transaction.getValue()).isEqualByComparingTo("10.13");
         assertThat(transaction.getCategory()).isEqualTo("ALIMENTAÇÃO");
         assertThat(transaction.getCreatedAt()).isNotNull();
+    }
+
+    @Test
+    void creationTimeUsesTheSamePrecisionAsTheStoredTimestamp() {
+        LocalDateTime timestamp = LocalDateTime.parse("2026-01-15T09:59:59.999999999");
+        Transaction transaction = new Transaction("Mercado", BigDecimal.TEN, "TEST", timestamp);
+        assertThat(transaction.getCreatedAt()).isEqualTo(timestamp.withNano(999999000));
     }
 
     @Test

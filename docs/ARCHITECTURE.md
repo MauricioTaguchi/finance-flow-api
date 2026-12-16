@@ -30,7 +30,7 @@ O serviço define o proprietário ao criar a transação. O cliente não escolhe
 | Observer | desacopla persistência e notificação por evento de domínio |
 | Repository | abstrai armazenamento e consultas JPA por proprietário |
 
-A notificação é disparada `AFTER_COMMIT`: uma transação que sofreu rollback não gera notificação. Os adapters atuais continuam simulados por log; seu conteúdo e sua política de retenção não são modificados nesta implementação.
+A notificação é disparada em `AFTER_COMMIT`. Uma transação que sofreu rollback não gera notificação. Cada canal simulado registra uma mensagem fixa, sem incluir o conteúdo da transação ou a identidade do proprietário.
 
 ## Administração separada dos dados financeiros
 

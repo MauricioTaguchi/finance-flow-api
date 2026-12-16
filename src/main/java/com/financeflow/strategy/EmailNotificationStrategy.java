@@ -11,8 +11,7 @@ public class EmailNotificationStrategy implements NotificationStrategy {
 
     @Override
     public void send(Transaction transaction) {
-        LOGGER.info("[EMAIL] Nova transação cadastrada: {} - R$ {}",
-                transaction.getDescription(), transaction.getValue());
+        LOGGER.info("[EMAIL] Notificação simulada após confirmação da transação.");
     }
 
     @Override

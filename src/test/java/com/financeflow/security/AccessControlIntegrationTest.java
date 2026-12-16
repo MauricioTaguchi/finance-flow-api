@@ -3,9 +3,13 @@ package com.financeflow.security;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -21,7 +25,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest
-@AutoConfigureMockMvc
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 class AccessControlIntegrationTest {
     static final String ADMIN = TokenCodec.generate();
     @DynamicPropertySource
@@ -93,6 +97,37 @@ class AccessControlIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT owner_id FROM transactions WHERE id = ?", UUID.class, aId)).isEqualTo(a.id());
     }
 
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void notificationsDoNotDiscloseTransactionData(CapturedOutput output) throws Exception {
+        Account user = provision("USER");
+        for (String channel : List.of("EMAIL", "SMS", "PUSH")) {
+            String body = json.writeValueAsString(Map.of("description", "private-purchase-" + channel,
+                "value", 1234567.89, "category", "PRIVATE-CATEGORY", "notificationType", channel));
+            mvc.perform(post("/transactions").header("Authorization", "Bearer " + user.token())
+                .contentType("application/json").content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.ownerId").doesNotExist());
+            assertThat(output.getAll()).contains("[" + channel + "]");
+        }
+        assertThat(output.getAll().contains(user.token()) || output.getAll().contains(ADMIN))
+            .as("credential found in notification logs").isFalse();
+        assertThat(output.getAll()).doesNotContain("private-purchase-", "1234567.89", "PRIVATE-CATEGORY",
+            user.id().toString());
+    }
+
+    @Test void provisioningRequiresAnExplicitRoleName() throws Exception {
+        for (Object role : List.of(0, 1, "0", "1")) {
+            String username = "invalid-role-" + UUID.randomUUID();
+            mvc.perform(post("/admin/principals").header("Authorization", "Bearer " + ADMIN)
+                .contentType("application/json").content(json.writeValueAsString(
+                    Map.of("username", username, "role", role))))
+                .andExpect(status().isBadRequest());
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM auth_principals WHERE username = ?",
+                Integer.class, username)).isZero();
+        }
+    }
+
     @Test void ordinaryUserCannotManageAnyPrincipal() throws Exception {
         Account user = provision("USER");
         String auth = "Bearer " + user.token();
@@ -107,6 +142,7 @@ class AccessControlIntegrationTest {
 
     @Test void rotationRevocationAndReactivationInvalidateOldCredentials() throws Exception {
         Account user = provision("USER");
+        long transactionId = create(user, "retained-on-rotation");
         String stored = jdbc.queryForObject("SELECT token_hash FROM auth_principals WHERE id = ?", String.class, user.id());
         assertThat(stored).isEqualTo(TokenCodec.hash(user.token())).doesNotContain(user.token());
         String body = mvc.perform(post("/admin/principals/" + user.id() + "/rotate-token").header("Authorization", "Bearer " + ADMIN))
@@ -120,8 +156,18 @@ class AccessControlIntegrationTest {
             .andExpect(status().isNoContent());
         mvc.perform(get("/transactions").header("Authorization", "Bearer " + rotated)).andExpect(status().isUnauthorized());
         assertThat(jdbc.queryForObject("SELECT token_hash FROM auth_principals WHERE id = ?", String.class, user.id())).isNull();
-        mvc.perform(post("/admin/principals/" + user.id() + "/rotate-token").header("Authorization", "Bearer " + ADMIN))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.principal.active").value(true));
+        String reactivated = mvc.perform(post("/admin/principals/" + user.id() + "/rotate-token")
+                .header("Authorization", "Bearer " + ADMIN))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.principal.active").value(true))
+            .andExpect(jsonPath("$.principal.id").value(user.id().toString()))
+            .andReturn().getResponse().getContentAsString();
+        String path = "/transactions/" + transactionId;
+        for (String oldToken : List.of(user.token(), rotated)) {
+            mvc.perform(get(path).header("Authorization", "Bearer " + oldToken)).andExpect(status().isUnauthorized());
+        }
+        mvc.perform(get(path).header("Authorization", "Bearer " + json.readTree(reactivated).get("token").asText()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(transactionId))
+            .andExpect(jsonPath("$.ownerId").doesNotExist());
         mvc.perform(get("/admin/principals").header("Authorization", "Bearer " + ADMIN))
             .andExpect(status().isOk()).andExpect(jsonPath("$[0].token").doesNotExist())
             .andExpect(jsonPath("$[0].tokenHash").doesNotExist());

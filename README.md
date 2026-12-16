@@ -105,7 +105,7 @@ Um banco legado populado não é adotado automaticamente. Antes de qualquer migr
 
 ## Escopo consciente
 
-As notificações continuam sendo adapters simulados por log. A autenticação não altera esse comportamento nem remove informações que esses logs já registravam. Em produção, canais reais exigiriam I/O assíncrono com retentativa, idempotência e dead-letter queue.
+As notificações são simuladas. Cada canal registra apenas uma mensagem fixa após o commit, sem a descrição, o valor ou o titular da transação. O conteúdo dos logs antigos permanece inalterado. Canais reais exigiriam tratamento de falhas e controle de reenvios.
 
 Esta implementação trata controle de acesso e propriedade dos registros. Avisos de finalidade, política de privacidade, registro de ciência ou consentimento, atendimento ao titular, exportação/eliminação e inventário de destinatários exigem trabalho próprio e não estão implementados por este controle de acesso.
 

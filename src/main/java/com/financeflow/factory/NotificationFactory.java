@@ -22,7 +22,7 @@ public class NotificationFactory {
                 .filter(strategy -> strategy.getType().equalsIgnoreCase(type))
                 .findFirst()
                 .orElseThrow(() -> new IllegalArgumentException(
-                        "Tipo de notificação inválido: " + type
+                        "Tipo de notificação inválido."
                 ));
     }
 }
