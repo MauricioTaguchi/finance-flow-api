@@ -58,6 +58,20 @@ class AccessControlIntegrationTest {
         return json.readTree(body).get("id").asLong();
     }
 
+    @Test void unknownChannelLeavesTheLedgerUnchanged() throws Exception {
+        Account user = provision("USER");
+        String auth = "Bearer " + user.token();
+        mvc.perform(post("/transactions").header("Authorization", auth)
+                .contentType("application/json").content(json.writeValueAsString(Map.of(
+                    "description", "Mercado", "value", 150.90, "category", "ALIMENTACAO",
+                    "notificationType", "UNKNOWN"))))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error").value("Tipo de notificação inválido."));
+        mvc.perform(get("/transactions").header("Authorization", auth))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$").isEmpty());
+    }
+
     @Test void anonymousAndNonBearerRequestsCannotReadOrWrite() throws Exception {
         mvc.perform(get("/transactions")).andExpect(status().isUnauthorized());
         mvc.perform(get("/transactions/1")).andExpect(status().isUnauthorized());

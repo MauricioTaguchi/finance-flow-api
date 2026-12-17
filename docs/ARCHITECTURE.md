@@ -6,7 +6,7 @@ O Spring Security autentica requisições com `Authorization: Bearer <token>` em
 
 `auth_principals` mantém a identidade estável por UUID, `username` de até 64 caracteres, papel `USER` ou `ADMIN`, estado ativo, hash de token e data de criação. A autenticação consulta o hash e o estado persistido a cada requisição. Rotacionar uma credencial preserva o UUID e a propriedade das transações; revogar uma conta torna-a inativa e remove o hash utilizável.
 
-## Fluxo de transações
+## O caminho de um POST /transactions
 
 ```mermaid
 flowchart TD
@@ -15,7 +15,9 @@ flowchart TD
     C -->|Não| D["Acesso negado"]
     C -->|Sim| E["Controller e Facade"]
     E --> F["Service: UUID autenticado"]
-    F --> G["Repository: escopo do proprietário"]
+    F --> V{"Canal cadastrado?"}
+    V -->|Não| R["HTTP 400, sem gravação"]
+    V -->|Sim| G["Repository: salvar com o proprietário"]
     G --> H["Commit da transação"]
     H --> I["Notificação simulada após commit"]
 ```
@@ -26,11 +28,13 @@ O serviço define o proprietário ao criar a transação. O cliente não escolhe
 |---|---|
 | Facade | oferece uma entrada simples para o fluxo de cadastro |
 | Strategy | isola os canais de notificação e permite novas implementações |
-| Factory | seleciona a Strategy sem condicionais no consumidor |
+| Factory | resolve o canal em NotificationFactory antes de gravar a compra |
 | Observer | desacopla persistência e notificação por evento de domínio |
 | Repository | abstrai armazenamento e consultas JPA por proprietário |
 
-A notificação é disparada em `AFTER_COMMIT`. Uma transação que sofreu rollback não gera notificação. Cada canal simulado registra uma mensagem fixa, sem incluir o conteúdo da transação ou a identidade do proprietário.
+O serviço inclui o canal já validado em `TransactionCreatedEvent`. O listener chama `send` em `AFTER_COMMIT`. Se houver rollback, o listener não executa. Cada canal simulado registra uma mensagem fixa, sem incluir o conteúdo da transação ou a identidade do proprietário.
+
+Essa separação resolve a ordem das operações. Se um provedor real ficar indisponível depois do commit, o lançamento já estará salvo. Para garantir novas tentativas, seria necessário persistir também o aviso pendente e controlar envios duplicados.
 
 ## Administração separada dos dados financeiros
 

@@ -48,14 +48,15 @@ public class Transaction {
         if (description == null || description.isBlank()) {
             throw new IllegalArgumentException("A descrição é obrigatória.");
         }
-        if (value == null || value.signum() <= 0) {
+        BigDecimal rounded = value == null ? null : value.setScale(2, java.math.RoundingMode.HALF_UP);
+        if (rounded == null || rounded.signum() <= 0) {
             throw new IllegalArgumentException("O valor deve ser maior que zero.");
         }
         if (category == null || category.isBlank()) {
             throw new IllegalArgumentException("A categoria é obrigatória.");
         }
         this.description = description.trim();
-        this.value = value.setScale(2, java.math.RoundingMode.HALF_UP);
+        this.value = rounded;
         this.category = category.trim().toUpperCase(java.util.Locale.ROOT);
         // Match TIMESTAMP(6) so the creation response and later reads agree.
         this.createdAt = (createdAt == null ? LocalDateTime.now() : createdAt).truncatedTo(ChronoUnit.MICROS);

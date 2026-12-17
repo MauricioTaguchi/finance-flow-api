@@ -2,6 +2,7 @@ package com.financeflow.service;
 
 import com.financeflow.entity.Transaction;
 import com.financeflow.event.TransactionCreatedEvent;
+import com.financeflow.factory.NotificationFactory;
 import com.financeflow.repository.TransactionRepository;
 import com.financeflow.security.CurrentPrincipal;
 import org.springframework.http.HttpStatus;
@@ -20,15 +21,18 @@ public class TransactionService {
     private final TransactionRepository repository;
     private final ApplicationEventPublisher eventPublisher;
     private final CurrentPrincipal current;
+    private final NotificationFactory notifications;
 
     public TransactionService(
             TransactionRepository repository,
             ApplicationEventPublisher eventPublisher,
-            CurrentPrincipal current
+            CurrentPrincipal current,
+            NotificationFactory notifications
     ) {
         this.repository = repository;
         this.eventPublisher = eventPublisher;
         this.current = current;
+        this.notifications = notifications;
     }
 
     @Transactional
@@ -46,14 +50,11 @@ public class TransactionService {
                 LocalDateTime.now()
         );
 
+        // Reject an unknown channel while the request can still fail without a write.
+        var channel = notifications.getStrategy(notificationType);
         Transaction savedTransaction = repository.save(transaction);
 
-        eventPublisher.publishEvent(
-                new TransactionCreatedEvent(
-                        savedTransaction,
-                        notificationType
-                )
-        );
+        eventPublisher.publishEvent(new TransactionCreatedEvent(savedTransaction, channel));
 
         return savedTransaction;
     }

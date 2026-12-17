@@ -1,30 +1,16 @@
-# FinanceFlow API — Design Patterns Lab
+# FinanceFlow API
 
-API REST em Java 17/Spring Boot que demonstra padrões GoF em um fluxo financeiro com autenticação por token opaco, contas persistidas e isolamento das transações por proprietário.
+Uma compra de R$ 150,90 só deve gerar uma notificação depois que o banco confirmar a gravação. Mas e se o cliente solicitar um canal que não existe? Descobrir o erro nessa hora deixaria a compra registrada e o cliente sem aviso.
 
-[![CI](https://github.com/MauricioTaguchi/finance-flow-api/actions/workflows/ci.yml/badge.svg)](https://github.com/MauricioTaguchi/finance-flow-api/actions/workflows/ci.yml)
+No FinanceFlow, o serviço valida o canal antes de salvar e o listener aguarda o commit para simular o envio. A API usa Java 17, Spring Boot e H2. Os canais disponíveis são `EMAIL`, `SMS` e `PUSH`. Todos escrevem uma mensagem fixa no log, sem expor o valor nem o titular.
 
-## O que o projeto demonstra
+[Fluxo de criação e padrões de projeto](docs/ARCHITECTURE.md) · [Credenciais e migração](docs/ACCESS_CONTROL.md) · [Testes no GitHub](https://github.com/MauricioTaguchi/finance-flow-api/actions/workflows/ci.yml)
 
-| Padrão | Aplicação |
-|---|---|
-| Strategy | canais Email, SMS e Push implementam o mesmo contrato |
-| Factory | seleciona o canal dinamicamente e valida tipos inválidos |
-| Observer | evento desacopla o cadastro da notificação |
-| Facade | concentra a orquestração exposta ao controller |
-| Repository | Spring Data JPA abstrai a persistência e as consultas por proprietário |
+## Registrar a primeira compra
 
-O listener executa somente **depois do commit**, evitando notificar uma transação revertida. As entidades também protegem invariantes de valor, descrição e categoria, independentemente da validação HTTP.
+Use JDK 17 e uma sessão nova de PowerShell no Windows. O exemplo usa o H2 em memória e escuta em `127.0.0.1:8080`. Ao encerrar a aplicação, o banco perde as contas e os lançamentos. Se já houver uma base configurada, leia o [procedimento de migração](docs/ACCESS_CONTROL.md) antes de iniciar.
 
-O servidor obtém o proprietário da identidade autenticada. Cada usuário, inclusive um administrador, cria e consulta apenas suas próprias transações. O papel `ADMIN` permite gerenciar credenciais e contas; ele não libera a leitura global de dados financeiros.
-
-[Arquitetura e decisões](docs/ARCHITECTURE.md) · [Configuração de acesso e migração](docs/ACCESS_CONTROL.md)
-
-## Executar
-
-Requisitos: JDK 17 e PowerShell. Na primeira inicialização de um banco novo, o bootstrap exige um token forte de 32 bytes aleatórios, codificado em Base64 URL-safe sem padding. **Não há credencial padrão.**
-
-Este exemplo gera o segredo somente na sessão e abre o servidor em outro processo. Não imprime o token nem o grava no repositório.
+Na raiz do projeto, gere 32 bytes aleatórios para o primeiro administrador. O servidor inicia em outra janela e herda a credencial. Mantenha este terminal aberto para os próximos comandos.
 
 ```powershell
 $financeFlowBytes = New-Object byte[] 32
@@ -40,21 +26,13 @@ Remove-Item Env:APP_BOOTSTRAP_ADMIN_TOKEN
 Remove-Item Env:APP_BOOTSTRAP_ADMIN_USERNAME
 ```
 
-Aguarde a inicialização da API em `http://localhost:8080`. O processo filho herda as variáveis antes de sua remoção na sessão chamadora. O health público é `http://localhost:8080/actuator/health`; os endpoints financeiros exigem autenticação. O console web H2 está desativado.
-
-O padrão H2 em memória perde dados e principais ao encerrar o processo: cada nova base exige bootstrap. Para persistência local, configure `SPRING_DATASOURCE_URL=jdbc:h2:file:./data/financeflow` antes de iniciar. Bases antigas exigem revisão antes da migração; veja [o guia de acesso](docs/ACCESS_CONTROL.md).
-
-O endereço de escuta padrão é `127.0.0.1`. Acesso remoto exige configuração explícita de `SERVER_ADDRESS` e proteção HTTPS/rede descrita no guia.
-
-## Exemplo autenticado
-
-No mesmo PowerShell, provisione uma conta `USER` com a credencial administrativa. Guarde o token devolvido em um gerenciador de segredos: ele é apresentado somente na criação ou rotação.
+Quando `http://127.0.0.1:8080/actuator/health` responder com `UP`, crie uma conta comum, registre a compra e consulte o extrato.
 
 ```powershell
 $financeFlowAdminHeaders = @{ Authorization = "Bearer $financeFlowAdminToken" }
 $financeFlowAccount = Invoke-RestMethod `
   -Method Post `
-  -Uri 'http://localhost:8080/admin/principals' `
+  -Uri 'http://127.0.0.1:8080/admin/principals' `
   -Headers $financeFlowAdminHeaders `
   -ContentType 'application/json' `
   -Body '{"username":"mauricio-local","role":"USER"}'
@@ -64,51 +42,37 @@ $financeFlowUserHeaders = @{ Authorization = "Bearer $financeFlowUserToken" }
 
 Invoke-RestMethod `
   -Method Post `
-  -Uri 'http://localhost:8080/transactions' `
+  -Uri 'http://127.0.0.1:8080/transactions' `
   -Headers $financeFlowUserHeaders `
   -ContentType 'application/json' `
   -Body '{"description":"Mercado","value":150.90,"category":"ALIMENTACAO","notificationType":"EMAIL"}'
 
 Invoke-RestMethod `
   -Method Get `
-  -Uri 'http://localhost:8080/transactions' `
+  -Uri 'http://127.0.0.1:8080/transactions' `
   -Headers $financeFlowUserHeaders
 ```
 
-Não imprima `$financeFlowAccount`, pois ele contém o segredo recém-criado. Os exemplos equivalentes com `curl` estão no [guia de acesso](docs/ACCESS_CONTROL.md). Use HTTPS fora do loopback.
+A criação retorna `201`. A lista deve trazer a compra de mercado. Repita o POST de compra com `"notificationType":"UNKNOWN"` e consulte o extrato outra vez. A API devolve `400` e a quantidade de lançamentos fica igual. O teste [unknownChannelLeavesTheLedgerUnchanged](src/test/java/com/financeflow/security/AccessControlIntegrationTest.java) reproduz esse caso.
+
+## Quem pode ver os lançamentos
+
+O token identifica o proprietário em todas as operações. Uma conta administrativa pode criar outras contas e trocar as credenciais delas. Ao consultar o extrato, vê apenas as próprias transações.
 
 | Método | Endpoint | Acesso e resultado |
 |---|---|---|
-| POST | `/transactions` | `USER` ou `ADMIN`: cria transação para o próprio principal e publica evento |
+| POST | `/transactions` | `USER` ou `ADMIN`: cria transação para a conta autenticada |
 | GET | `/transactions` | `USER` ou `ADMIN`: lista apenas as próprias transações |
-| GET | `/transactions/{id}` | `USER` ou `ADMIN`: busca apenas dentro do próprio escopo |
+| GET | `/transactions/{id}` | `USER` ou `ADMIN`: busca uma transação da conta |
 | POST | `/admin/principals` | `ADMIN`: cria conta e entrega seu token uma única vez |
 | GET | `/admin/principals` | `ADMIN`: lista resumos sem tokens ou hashes |
 | POST | `/admin/principals/{id}/rotate-token` | `ADMIN`: substitui o token e reativa a conta |
 | POST | `/admin/principals/{id}/revoke` | `ADMIN`: desativa a conta e revoga sua credencial |
 
-Rotação invalida o token anterior. Não é permitido revogar a própria conta durante a chamada nem eliminar o último administrador ativo com credencial válida. A reativação de uma conta revogada exige outro administrador apto.
+O segredo aparece apenas na criação e na rotação. Evite imprimir `$financeFlowAccount`. Para uma instalação persistente, guarde os tokens em um gerenciador de segredos. A rotação invalida o token antigo. A API bloqueia a revogação da própria conta e protege o último administrador ativo.
 
-## Qualidade
+## Testar e migrar
 
-```powershell
-.\mvnw.cmd verify
-```
+Execute `./mvnw.cmd verify` no PowerShell ou `mvn verify` com Maven 3.9 e JDK 17. A suíte usa bancos de teste. [SchemaMigrationTest](src/test/java/com/financeflow/security/SchemaMigrationTest.java) cria uma base V1 temporária, aplica a V2 e confere se um registro antigo continua preservado e inacessível sem proprietário.
 
-A suíte verifica regras de domínio, seleção da Strategy e comportamento da aplicação. Consulte os testes do repositório para a cobertura atual de autenticação e isolamento. O pipeline gera relatório JaCoCo e o Dependabot acompanha Maven e GitHub Actions.
-
-## Persistência e evolução de esquema
-
-Flyway controla o esquema: `V1` representa a estrutura legada de transações e `V2` adiciona principais e vínculo de proprietário. O Hibernate usa `ddl-auto=validate` e o baseline automático fica desativado.
-
-Um banco legado populado não é adotado automaticamente. Antes de qualquer migração, o operador deve executar inspeção somente leitura, produzir e verificar backup, comparar o esquema e, apenas após validar a compatibilidade, fazer baseline explícito na versão `1`. **Transações antigas com proprietário nulo ficam em quarentena e não são atribuídas ao administrador de bootstrap.** O procedimento está em [ACCESS_CONTROL.md](docs/ACCESS_CONTROL.md).
-
-## Escopo consciente
-
-As notificações são simuladas. Cada canal registra apenas uma mensagem fixa após o commit, sem a descrição, o valor ou o titular da transação. O conteúdo dos logs antigos permanece inalterado. Canais reais exigiriam tratamento de falhas e controle de reenvios.
-
-Esta implementação trata controle de acesso e propriedade dos registros. Avisos de finalidade, política de privacidade, registro de ciência ou consentimento, atendimento ao titular, exportação/eliminação e inventário de destinatários exigem trabalho próprio e não estão implementados por este controle de acesso.
-
-## Autor
-
-**Mauricio Taguchi** · [LinkedIn](https://www.linkedin.com/in/mauriciotaguchi/) · [GitHub](https://github.com/MauricioTaguchi)
+O Flyway não cria um baseline automaticamente. Antes de usar uma base existente, confira o esquema e teste a restauração de um backup em ambiente isolado. O [guia de acesso](docs/ACCESS_CONTROL.md) inclui o procedimento, exemplos com curl e os limites de privacidade. Para acesso fora da máquina, configure HTTPS e restrinja a rede.

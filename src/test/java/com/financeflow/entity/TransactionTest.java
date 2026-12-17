@@ -11,6 +11,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TransactionTest {
 
     @Test
+    void rejectsAnAmountThatRoundsToZero() {
+        assertThatThrownBy(() -> new Transaction("Mercado", new BigDecimal("0.004"), "TEST", null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void normalizesFinancialData() {
         Transaction transaction = new Transaction(" Mercado ", new BigDecimal("10.129"), " alimentação ", null);
 
