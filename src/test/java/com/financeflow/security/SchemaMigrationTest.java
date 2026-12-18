@@ -3,6 +3,9 @@ package com.financeflow.security;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -16,6 +19,28 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.*;
 
 class SchemaMigrationTest {
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void bundledH2IsVerifiedByFlywayAndHistoryIsChecked(CapturedOutput output) throws Exception {
+        String url = "jdbc:h2:mem:compatibility_" + UUID.randomUUID();
+        try (var connection = DriverManager.getConnection(url, "sa", "");
+             var sql = connection.createStatement()) {
+            var flyway = Flyway.configure().dataSource(url, "sa", "").load();
+            assertThat(flyway.migrate().migrationsExecuted).isPositive();
+            flyway.validate();
+            assertThat(flyway.migrate().migrationsExecuted).isZero();
+            assertThat(output.getAll()).contains("jdbc:h2:")
+                    .doesNotContain("latest verified version of H2", "newer than the version Flyway");
+
+            // Simulate a changed migration in this disposable history only.
+            assertThat(sql.executeUpdate("""
+                    UPDATE "flyway_schema_history" SET "checksum" = "checksum" + 1 WHERE "version" = '1'
+                    """)).isOne();
+            assertThatThrownBy(flyway::validate).isInstanceOf(FlywayException.class)
+                    .hasMessageMatching("(?is).*checksum.*");
+        }
+    }
+
     @Test void explicitBaselinePreservesLegacyDataAcrossRestarts(@TempDir Path directory) throws Exception {
         String url = "jdbc:h2:file:" + directory.resolve("legacy").toAbsolutePath();
         try (var connection = DriverManager.getConnection(url, "sa", ""); var sql = connection.createStatement()) {

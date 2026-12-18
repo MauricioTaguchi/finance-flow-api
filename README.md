@@ -84,7 +84,9 @@ Os horários de novas compras e o corte de retenção usam UTC. As colunas antig
 
 ## Limites da compra
 
-Descrição e categoria admitem até 255 caracteres cada, depois de remover espaços nas pontas e converter a categoria em maiúsculas. O campo `value` recebe um número a partir de 0,01. A API arredonda para centavos com `HALF_UP`. Por exemplo, `10.125` vira `10.13`.
+Envie `value` como número JSON, sem aspas. O mínimo é 0,01 e o arredondamento usa `HALF_UP`. Por exemplo, `10.125` vira `10.13`.
+
+Descrição e categoria devem ser textos com conteúdo visível e sem caracteres de controle. O limite é de 255 caracteres por campo, depois de remover espaços nas pontas e converter a categoria em maiúsculas. A API recusa números e booleanos em campos de texto, inclusive no nome de usuário.
 
 O valor arredondado cabe em até 13 dígitos inteiros. Assim, `9999999999999.994` cabe na coluna e `9999999999999.995` ultrapassa o limite. Dados fora dos limites retornam HTTP 400 antes da gravação e da notificação. Execute `./mvnw -Dtest=TransactionLimitsRegressionTest test` para verificar os casos em H2.
 

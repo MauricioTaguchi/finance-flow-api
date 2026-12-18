@@ -157,6 +157,25 @@ class PrivacyAndRetriesIntegrationTest {
         assertThat(queue.toString()).contains(owner.id.toString()).doesNotContain("description", "value", "username", "token");
     }
 
+    @Test void reviewDateRequiresAnExactIsoCalendarDateBeforeAnyDecision() throws Exception {
+        var owner = account("USER");
+        var receipt = read(send(owner.auth, REQUEST, CONFIRM));
+        var id = UUID.fromString(receipt.get("id").asText());
+        String path = QUEUE + "/" + id + "/review";
+        for (String invalid : List.of("20270101", "30000", "[2099,12,31]", "\"2099-12-31T00:00:00Z\"",
+                "\"2099-02-29\"", "\"2099-1-2\"", "\" 2099-12-31 \"", "null", "true")) {
+            send(ADMIN, path, "{\"decision\":\"DEFERRED\",\"version\":0,\"reviewOn\":" + invalid + "}")
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(read(send(owner.auth, REQUEST, CONFIRM))).isEqualTo(receipt);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM erasure_review_history WHERE request_id = ?",
+                Integer.class, id)).isZero();
+        var future = LocalDate.now(ZoneOffset.UTC).plusDays(7);
+        send(ADMIN, path, defer(0, future)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.reviewOn").value(future.toString()))
+                .andExpect(jsonPath("$.version").value(1));
+    }
+
     @Test void reviewVersionRequiresANonNegativeJsonInteger() throws Exception {
         var owner = account("USER");
         var receipt = read(send(owner.auth, REQUEST, CONFIRM).andExpect(jsonPath("$.version").value(0)));
@@ -266,6 +285,32 @@ class PrivacyAndRetriesIntegrationTest {
         } finally {
             TimeZone.setDefault(original);
         }
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void invalidLabelsNeitherReserveTheKeyNorNotifyAndLegacyEntriesRemainReadable(CapturedOutput output)
+            throws Exception {
+        var owner = account("USER");
+        for (String invalid : List.of("\0", "A\0B", "\u00a0", "\u200b")) {
+            String encoded = json.writeValueAsString(invalid);
+            purchase(owner, "labels", PURCHASE.replace("\"Private entry\"", encoded))
+                    .andExpect(status().isBadRequest());
+            purchase(owner, "labels", PURCHASE.replace("\"market\"", encoded))
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM transactions WHERE owner_id = ?", Integer.class, owner.id))
+                .isZero();
+        assertThat(output.getAll()).doesNotContain("[EMAIL]");
+        jdbc.update("""
+                INSERT INTO transactions(owner_id, description, category, transaction_value, created_at)
+                VALUES (?, '', '', 1, CURRENT_TIMESTAMP)
+                """, owner.id);
+        mvc.perform(get("/me/export").header("Authorization", owner.auth)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.transactions[0].description").value(""))
+                .andExpect(jsonPath("$.transactions[0].category").value(""));
+        purchase(owner, "labels", PURCHASE).andExpect(status().isCreated());
+        assertThat(output.getAll()).containsOnlyOnce("[EMAIL]");
     }
 
     @Test void reviewThresholdDoesNotDeleteEvenAfterAuthorization() throws Exception {
