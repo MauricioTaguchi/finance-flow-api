@@ -136,6 +136,7 @@ O esquema é controlado pelo Flyway:
 | `V1` | estrutura de transações correspondente ao modelo legado |
 | `V2` | tabela `auth_principals` e referência de proprietário das transações |
 | `V3` | protocolos de eliminação e chave de reenvio por titular, sem preencher lançamentos antigos |
+| `V4` | versão do pedido e histórico das decisões, a partir da última revisão conhecida |
 
 `spring.jpa.hibernate.ddl-auto=validate` impede atualização implícita do esquema pelo Hibernate. `spring.flyway.baseline-on-migrate=false` impede assumir automaticamente que uma base preexistente corresponde à versão esperada.
 
@@ -145,7 +146,7 @@ Para banco novo e vazio, a inicialização executa as migrações normalmente. P
 2. Interrompa gravadores e produza um backup consistente. Verifique a restauração em ambiente isolado; conserve uma cópia imutável do original.
 3. Compare tabelas, colunas, tipos, constraints, sequência de IDs e dados com o script `V1` entregue nesta versão. Confirme que não existe histórico Flyway incompatível.
 4. Se a base corresponder exatamente ao estado representado por `V1`, um operador autorizado pode executar **baseline explícito na versão `1`** usando uma instalação Flyway compatível e as credenciais do banco. O baseline registra o estado inicial; ele não reconstrói a tabela existente nem confirma que seus dados estão corretos.
-5. Teste a aplicação de `V2` e `V3` e a inicialização na cópia restaurada. Verifique contagem de transações, integridade das referências e ausência de exposição de registros sem proprietário.
+5. Na cópia restaurada, aplique as migrações pendentes até `V4`. Confira o estado e a versão de cada pedido e teste a inicialização do serviço. Verifique contagem de transações, integridade das referências e ausência de exposição de registros sem proprietário.
 6. Somente após essa validação, repita o procedimento aprovado na base original com sua janela de manutenção e plano de retorno. Para o primeiro bootstrap dos principais, injete o token forte pelo mecanismo de segredos da implantação.
 
 Exemplo de **operação manual**, somente após as verificações acima:
@@ -160,13 +161,22 @@ Configure URL, usuário e credencial de modo seguro na instalação Flyway usada
 
 ### Ensaio da migração com dados sintéticos
 
-Na raiz do projeto, execute `mvn -Dtest=SchemaMigrationTest,AccessControlIntegrationTest test` com JDK 17. No PowerShell, use `.\mvnw.cmd "-Dtest=SchemaMigrationTest,AccessControlIntegrationTest" test`.
+Na raiz do projeto, execute `./mvnw -Dtest=SchemaMigrationTest,AccessControlIntegrationTest test` com JDK 17. No PowerShell, use `.\mvnw.cmd "-Dtest=SchemaMigrationTest,AccessControlIntegrationTest" test`.
 
-`SchemaMigrationTest` cria um arquivo H2 temporário com o esquema V1 e uma transação sintética. O teste confirma a recusa da migração sem histórico, executa o baseline explícito nessa cópia e aplica V2 e V3. Ao reabrir o arquivo, verifica que nenhuma migração é repetida e que o registro conserva os campos originais e continua sem proprietário. O ensaio não atesta a compatibilidade de uma instalação externa.
+`SchemaMigrationTest` usa arquivos H2 temporários. Confere a recusa da migração sem histórico, o baseline explícito da V1 e a aplicação das versões seguintes pelo Flyway. Ao reabrir a base, verifica que nenhuma migração se repete e que a compra sem titular mantém os dados originais. Outros dois testes partem de uma V2 com duas compras do mesmo titular e de uma V3 com pedidos pendentes, adiados e encaminhados para eliminação manual.
 
 `AccessControlIntegrationTest` usa outro banco H2 em memória. Confere o isolamento das contas, a quarentena de transações legadas, a troca de credenciais e o conteúdo dos logs das notificações.
 
-Para conferir os scripts SQL em PostgreSQL, disponibilize `initdb` e `postgres` no PATH e rode `python3 scripts/test_postgres_migrations.py` como usuário comum. O ensaio cria um diretório temporário e usa o modo de usuário único, sem conexão externa. Verifica as três migrações, a preservação do legado e as restrições de reenvio e revisão. A aplicação usa H2. O ensaio PostgreSQL verifica o SQL separadamente, sem executar Spring ou Flyway nesse banco.
+O [CI](../.github/workflows/ci.yml) executa o [ensaio PostgreSQL](../scripts/test_postgres_migrations.py) em cada pull request e a cada envio para `main`. Usa os binários do PostgreSQL 16 do Ubuntu 24.04. Para repetir em Linux, execute como usuário comum na raiz do projeto. Ajuste o caminho para a pasta que contém `initdb` e `postgres`.
+
+```sh
+env -i PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin LC_ALL=C \
+  python3 -I -B scripts/test_postgres_migrations.py
+```
+
+O script cria uma base temporária, executa os arquivos SQL em modo de usuário único e remove a base ao terminar. Nenhuma porta é aberta. A cada nova migração, inclua o cenário correspondente em `FIXTURES`. O ensaio falha se faltar uma versão ou se duas usarem o mesmo número.
+
+Na passagem da V3 para a V4, pedidos pendentes começam na versão zero, sem histórico. Cada pedido já analisado conserva a última decisão conhecida como versão um, com o revisor, a data e o prazo de revisão original, quando houver. O teste verifica se uma segunda decisão preserva a primeira. Também verifica se o banco rejeita reenvios duplicados, autorrevisão, versões inválidas e referências inexistentes. O ensaio cobre o SQL no PostgreSQL. A integração com Spring e Flyway usa H2.
 
 ## Limites de privacidade
 

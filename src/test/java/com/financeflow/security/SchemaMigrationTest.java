@@ -5,6 +5,8 @@ import org.flywaydb.core.api.FlywayException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
@@ -29,7 +31,7 @@ class SchemaMigrationTest {
         Flyway migration = Flyway.configure().dataSource(url, "sa", "").baselineVersion("1").load();
         assertThatThrownBy(migration::migrate).isInstanceOf(FlywayException.class);
         migration.baseline();
-        assertThat(migration.migrate().migrationsExecuted).isEqualTo(2);
+        assertThat(migration.migrate().migrationsExecuted).isEqualTo(3);
 
         Flyway restarted = Flyway.configure().dataSource(url, "sa", "").load();
         assertThat(restarted.migrate().migrationsExecuted).isZero();
@@ -73,6 +75,61 @@ class SchemaMigrationTest {
             SELECT id, description, transaction_value, category, created_at, owner_id
             FROM transactions WHERE retry_key_hash IS NULL AND retry_channel IS NULL ORDER BY id
             """)).isEqualTo(original);
+    }
+
+    @Test void v4PreservesV3RequestsAndOnlyBackfillsExistingDecisions(@TempDir Path directory) {
+        String url = "jdbc:h2:file:" + directory.resolve("requests").toAbsolutePath();
+        Flyway.configure().dataSource(url, "sa", "").target("3").load().migrate();
+        var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, "sa", ""));
+        UUID reviewer = UUID.randomUUID();
+        UUID pending = UUID.randomUUID();
+        UUID deferred = UUID.randomUUID();
+        UUID ready = UUID.randomUUID();
+        jdbc.update("""
+            INSERT INTO auth_principals (id, username, role, active, created_at) VALUES
+            (?, 'admin', 'ADMIN', TRUE, CURRENT_TIMESTAMP), (?, 'one', 'USER', TRUE, CURRENT_TIMESTAMP),
+            (?, 'two', 'USER', TRUE, CURRENT_TIMESTAMP), (?, 'three', 'USER', TRUE, CURRENT_TIMESTAMP)
+            """, reviewer, pending, deferred, ready);
+        jdbc.update("""
+            INSERT INTO erasure_requests (id, owner_id, requested_at, status, reviewed_by, reviewed_at, review_on)
+            VALUES (RANDOM_UUID(), ?, CURRENT_TIMESTAMP, 'PENDING', NULL, NULL, NULL),
+                   (RANDOM_UUID(), ?, '2025-02-01 10:00:00+00', 'DEFERRED', ?, '2025-02-02 12:30:00.123456-03', '2025-03-02'),
+                   (RANDOM_UUID(), ?, '2025-04-05 08:00:00+00', 'READY_FOR_MANUAL_ERASURE', ?, '2025-04-06 15:30:00+00', NULL)
+            """, pending, deferred, reviewer, ready, reviewer);
+        var requests = jdbc.queryForList("SELECT * FROM erasure_requests ORDER BY id");
+        var decisions = jdbc.queryForList("""
+            SELECT id AS request_id, status, reviewed_by, reviewed_at, review_on
+            FROM erasure_requests WHERE reviewed_at IS NOT NULL ORDER BY id
+            """);
+        assertThat(decisions).hasSize(2);
+
+        var migration = Flyway.configure().dataSource(url, "sa", "").target("4").load().migrate();
+        assertThat(migration.migrationsExecuted).isOne();
+        assertThat(jdbc.queryForList("""
+            SELECT id, owner_id, requested_at, status, reviewed_by, reviewed_at, review_on
+            FROM erasure_requests ORDER BY id
+            """)).isEqualTo(requests);
+        assertThat(jdbc.queryForList("SELECT review_version FROM erasure_requests WHERE owner_id = ?", Long.class, pending))
+                .containsExactly(0L);
+        assertThat(jdbc.queryForList("SELECT review_version FROM erasure_requests WHERE status <> 'PENDING'", Long.class))
+                .containsExactly(1L, 1L);
+        assertThat(jdbc.queryForList("""
+            SELECT request_id, status, reviewed_by, reviewed_at, review_on FROM erasure_review_history ORDER BY request_id
+            """)).isEqualTo(decisions);
+
+        String next = """
+            INSERT INTO erasure_review_history (request_id, review_version, status, reviewed_by, reviewed_at, review_on)
+            SELECT id, 2, 'READY_FOR_MANUAL_ERASURE', ?, CURRENT_TIMESTAMP, NULL
+            FROM erasure_requests WHERE owner_id = ?
+            """;
+        assertThat(jdbc.update(next, reviewer, deferred)).isOne();
+        assertThat(jdbc.queryForList("SELECT review_version FROM erasure_review_history ORDER BY review_version", Long.class))
+                .containsExactly(1L, 1L, 2L);
+        assertThatThrownBy(() -> jdbc.update(next, reviewer, deferred)).isInstanceOf(DuplicateKeyException.class);
+        assertThatThrownBy(() -> jdbc.update("UPDATE erasure_requests SET review_version = 1 WHERE owner_id = ?", pending))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update("UPDATE erasure_review_history SET review_on = NULL WHERE status = 'DEFERRED'"))
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test void freshDatabaseAndManagedLegacyMigrationPreserveQuarantine() throws Exception {

@@ -21,7 +21,14 @@ public class PrivacyController {
     public PrivacyController(PrivacyService privacy) { this.privacy = privacy; }
 
     public record Confirmation(@NotNull JsonNode confirm) {}
-    public record Review(@NotNull Decision decision, LocalDate reviewOn) {}
+    public record Review(@NotNull Decision decision, LocalDate reviewOn, @NotNull JsonNode version) {
+        long expectedVersion() {
+            if (!version.isIntegralNumber() || !version.canConvertToLong() || version.longValue() < 0) {
+                throw new IllegalArgumentException("Informe uma versão inteira não negativa.");
+            }
+            return version.longValue();
+        }
+    }
 
     @GetMapping("/me/export")
     public ResponseEntity<Export> export() {
@@ -51,7 +58,7 @@ public class PrivacyController {
     @PostMapping("/admin/erasure-requests/{id}/review")
     public ResponseEntity<Receipt> review(@PathVariable UUID id, @Valid @RequestBody Review body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(privacy.review(id, body.decision(), body.reviewOn()));
+                .body(privacy.review(id, body.decision(), body.reviewOn(), body.expectedVersion()));
     }
 
     @GetMapping("/admin/retention-review")

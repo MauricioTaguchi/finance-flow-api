@@ -20,7 +20,7 @@ O arquivo omite segredos, hashes, identificadores de revisores e registros sem t
 
 1. Com a credencial ativa, envie `POST /me/erasure-requests` com `{"confirm":true}`. Não inclua CPF, justificativa, anexo ou nome de outra pessoa.
 2. A resposta `202` confirma o recebimento. Guarde o campo `id`. Uma nova tentativa devolve o mesmo protocolo.
-3. Consulte `GET /me/erasure-requests` para acompanhar a situação. Antes do primeiro pedido, a lista fica vazia.
+3. Consulte `GET /me/erasure-requests` para acompanhar a situação. Antes do primeiro pedido, a lista fica vazia. O campo `version` começa em zero e aumenta a cada decisão. O protocolo conserva o mesmo `id`.
 
 ```powershell
 $pedido = Invoke-RestMethod -Method Post -Uri "$base/me/erasure-requests" `
@@ -44,7 +44,8 @@ Invoke-RestMethod -Uri "$base/me/erasure-requests" -Headers $financeFlowUserHead
 | Hash SHA-256 do token aleatório | Conferir a credencial. O segredo aparece apenas na emissão ou troca. A revogação remove o hash ativo. |
 | Titular, identificador, descrição, valor, categoria e data da compra | Montar o extrato. Evite detalhes de saúde, documentos ou dados de terceiros nos campos livres. |
 | Hash da chave de reenvio e canal | Evitar duplicações quando há `Idempotency-Key`. Ficam na mesma linha da compra. O canal é nulo nas compras sem chave e nas antigas. |
-| Protocolo, titular, situação e datas do pedido, último revisor e próxima revisão quando aplicável | Acompanhar a solicitação sem coletar justificativas em texto livre. |
+| Protocolo, titular, situação, versão e datas do pedido | Acompanhar a solicitação e evitar que uma decisão desatualizada substitua outra. |
+| Histórico com protocolo, versão, decisão, UUID do revisor, instante e próxima data quando aplicável | Conferir a sequência das revisões sem copiar compras, credenciais ou justificativas. |
 
 Os avisos de e-mail, SMS e push são simulados. O evento carrega apenas a estratégia de envio. Os canais registram uma mensagem fixa e não enviam os dados a terceiros. Proteja também os logs de infraestrutura, as cópias exportadas e os backups. Entradas de versões anteriores podem conter dados financeiros.
 
@@ -52,10 +53,30 @@ Os avisos de e-mail, SMS e push são simulados. O evento carrega apenas a estrat
 
 - Restrinja o papel `ADMIN`. Um administrador pode emitir uma nova credencial de outra conta. Trate essa operação como acesso privilegiado, com autorização, entrega segura do segredo e auditoria externa. Use HTTPS fora do computador local.
 - A fila `GET /admin/erasure-requests` associa protocolos a UUIDs de contas. Ela omite nomes, valores, descrições e credenciais. O titular não pode revisar o próprio pedido, mesmo que seja administrador.
-- Antes da decisão, confira a identidade por um meio apropriado, quais registros pertencem ao titular, as restrições aplicáveis e quem autorizou a ação. Documente o fundamento, o prazo e a comunicação ao titular em registro protegido. O sistema mantém apenas a última revisão.
-- Em `POST /admin/erasure-requests/{id}/review`, use `{"decision":"DEFERRED","reviewOn":"AAAA-MM-DD"}` com uma data futura em UTC ou `{"decision":"READY_FOR_MANUAL_ERASURE"}`. A segunda opção encerra a decisão na API. Não há tarefa agendada. A equipe precisa acompanhar as datas e executar o procedimento aprovado.
+- Antes da decisão, confira a identidade por um meio apropriado, quais registros pertencem ao titular, as restrições aplicáveis e quem autorizou a ação. Documente o fundamento, o prazo e a comunicação ao titular em registro protegido.
 - Se a eliminação for autorizada, verifique separadamente os vínculos da conta, as transações, os protocolos, as credenciais, os logs e as cópias. Registre o resultado com o mínimo de dados. Controle o acesso aos backups e reaplique decisões ao restaurar uma cópia. Informe ao titular o que foi atendido e o que ainda precisa ser conservado.
-- Sem uma política aprovada, a API não presume prazo. Se houver um intervalo definido para **revisar** compras, configure `APP_RETENTION_REVIEW_AFTER_DAYS` com um inteiro positivo. `GET /admin/retention-review` retorna a data de corte no horário local da aplicação, a contagem anterior ao corte e quantas dessas compras não têm titular. Com a opção desativada, devolve `configured: false`. A consulta não altera registros. Mantenha as linhas legadas sem titular em [quarentena](ACCESS_CONTROL.md).
-- Defina separadamente as regras para contas, protocolos, logs e cópias. Não há base legal, prazo de retenção, consentimento ou conformidade com a LGPD inferidos pelo programa. Antes de usar dados reais, identifique o controlador, os destinatários, o canal de atendimento, as finalidades e as condições de tratamento aplicáveis.
 
-Os [testes de privacidade e reenvio](../src/test/java/com/financeflow/security/PrivacyAndRetriesIntegrationTest.java) verificam o isolamento, a confirmação do pedido, as decisões e a preservação dos dados durante a análise.
+### Como revisar um pedido
+
+Leia `request.id` e `request.version` na fila. Em `POST /admin/erasure-requests/{id}/review`, use a versão que consultou. O campo `version` é obrigatório e aceita um inteiro JSON de 0 a 9223372036854775807. A API devolve `400` para versões ausentes, fracionárias, entre aspas ou fora do intervalo.
+
+| Ação | Exemplo de corpo da requisição |
+| --- | --- |
+| Adiar a primeira análise para uma data futura em UTC | `{"version":0,"decision":"DEFERRED","reviewOn":"AAAA-MM-DD"}` |
+| Encaminhar após consultar o primeiro adiamento | `{"version":1,"decision":"READY_FOR_MANUAL_ERASURE"}` |
+
+Cada decisão aceita avança a versão em uma unidade e registra o histórico na mesma transação. Se outro revisor já decidiu sobre aquela versão, a API devolve `409` e preserva a decisão existente. Consulte a fila novamente e reavalie o caso antes de agir. Um pedido já encaminhado para eliminação manual também devolve `409` em novas revisões. A equipe precisa acompanhar os prazos e executar o procedimento aprovado. Não há tarefa agendada.
+
+### Histórico e retenção
+
+A migração V4 mantém os pedidos pendentes na versão zero e registra a última decisão disponível de cada pedido já revisado como versão 1. O esquema anterior não preservava decisões mais antigas. A fila e o arquivo exportado mostram a situação atual e omitem a identidade dos revisores.
+
+Restrinja o acesso à tabela `erasure_review_history`. Defina quem pode consultar, revisar e eliminar esse histórico, com prazo próprio. As referências ao protocolo e ao revisor impedem remover esses registros enquanto houver vínculos. Quando a política autorizar a eliminação, trate primeiro o histórico vinculado e registre o resultado. A aplicação não apaga registros em cascata.
+
+Sem uma política aprovada, a API não presume prazo. Se houver um intervalo definido para **revisar compras**, configure `APP_RETENTION_REVIEW_AFTER_DAYS` com um inteiro positivo. `GET /admin/retention-review` retorna o corte em UTC (`before`), a quantidade de compras com data estritamente anterior ao corte e quantas delas não têm titular. Com a opção desativada, devolve `configured: false`. A consulta não altera registros.
+
+**Datas de compras.** A partir da V4, novas compras usam UTC, mesmo se o fuso da JVM mudar. Os campos `createdAt` da compra e `before` mantêm o formato sem sufixo de fuso. Versões anteriores gravavam a hora local sem identificar o fuso. A V4 preserva esses valores e a contagem compara diretamente as datas armazenadas. Se o fuso original era diferente de UTC, registros próximos ao corte podem entrar cedo ou tarde na contagem. Identifique os lotes anteriores à atualização, confira o fuso de origem e eventuais mudanças de horário antes de decidir sobre esses registros. Se a origem for incerta, encaminhe para análise manual. Mantenha os registros sem titular em [quarentena](ACCESS_CONTROL.md).
+
+Defina separadamente as regras para contas, protocolos, logs e cópias. Não há base legal, prazo de retenção, consentimento ou conformidade com a LGPD inferidos pelo programa. Antes de usar dados reais, identifique o controlador, os destinatários, o canal de atendimento, as finalidades e as condições de tratamento aplicáveis.
+
+Os [testes de privacidade e reenvio](../src/test/java/com/financeflow/security/PrivacyAndRetriesIntegrationTest.java) verificam isolamento, confirmação, conflitos entre revisores, histórico, mudança de fuso e preservação dos dados durante a análise.

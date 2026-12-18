@@ -6,6 +6,8 @@ import com.financeflow.factory.NotificationFactory;
 import com.financeflow.repository.TransactionRepository;
 import com.financeflow.security.CurrentPrincipal;
 import com.financeflow.security.TokenCodec;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Slice;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.context.ApplicationEventPublisher;
@@ -14,7 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.List;
+import java.time.ZoneOffset;
 
 @Service
 public class TransactionService {
@@ -51,7 +53,7 @@ public class TransactionService {
                 description,
                 value,
                 category,
-                LocalDateTime.now()
+                LocalDateTime.now(ZoneOffset.UTC)
         );
 
         // Reject an unknown channel while the request can still fail without a write.
@@ -79,8 +81,8 @@ public class TransactionService {
     }
 
     @Transactional(readOnly = true)
-    public List<Transaction> findAll() {
-        return repository.findByOwnerIdOrderByIdDesc(current.require().id());
+    public Slice<Transaction> statement(int page, int size) {
+        return repository.findByOwnerIdOrderByIdDesc(current.require().id(), PageRequest.of(page, size));
     }
 
     @Transactional(readOnly = true)

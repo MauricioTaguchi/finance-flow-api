@@ -26,7 +26,7 @@ Remove-Item Env:APP_BOOTSTRAP_ADMIN_TOKEN
 Remove-Item Env:APP_BOOTSTRAP_ADMIN_USERNAME
 ```
 
-Quando `http://127.0.0.1:8080/actuator/health` responder com `UP`, crie uma conta comum, registre a compra e consulte o extrato.
+Quando `http://127.0.0.1:8080/actuator/health/readiness` responder com `UP`, crie uma conta comum, registre a compra e consulte o extrato.
 
 ```powershell
 $financeFlowAdminHeaders = @{ Authorization = "Bearer $financeFlowAdminToken" }
@@ -74,11 +74,19 @@ O primeiro envio bem-sucedido retorna `201`. A mesma conta, chave e compra norma
 
 Se o primeiro envio foi sem chave, confira o extrato antes de repetir a compra. Acrescentar uma chave só na segunda tentativa pode duplicar o lançamento.
 
+## Consultar o extrato por página
+
+`GET /transactions?page=0&size=50` devolve as compras da conta em ordem decrescente de identificador. O corpo continua sendo uma lista. A primeira página tem índice zero. Se omitir os parâmetros, a resposta traz até 50 compras. O limite por página é 100.
+
+Clientes que antes usavam a lista inteira devem consultar `X-Has-Next`. Quando o valor for `true`, aumente `page` em uma unidade e mantenha `size`. Os cabeçalhos `X-Page` e `X-Page-Size` indicam a página e o tamanho solicitados. Se houver novas compras durante a consulta, a posição dos itens poderá mudar. A exportação em `GET /me/export` continua completa.
+
+Os horários de novas compras e o corte de retenção usam UTC. As colunas antigas não registravam fuso. Confira o fuso de origem de cada base antes de comparar registros históricos com um prazo.
+
 ## Limites da compra
 
 Descrição e categoria admitem até 255 caracteres cada, depois de remover espaços nas pontas e converter a categoria em maiúsculas. O campo `value` recebe um número a partir de 0,01. A API arredonda para centavos com `HALF_UP`. Por exemplo, `10.125` vira `10.13`.
 
-O valor arredondado cabe em até 13 dígitos inteiros. Assim, `9999999999999.994` cabe na coluna e `9999999999999.995` ultrapassa o limite. Dados fora dos limites retornam HTTP 400 antes da gravação e da notificação. Execute `mvn -Dtest=TransactionLimitsRegressionTest test` para verificar os casos em H2.
+O valor arredondado cabe em até 13 dígitos inteiros. Assim, `9999999999999.994` cabe na coluna e `9999999999999.995` ultrapassa o limite. Dados fora dos limites retornam HTTP 400 antes da gravação e da notificação. Execute `./mvnw -Dtest=TransactionLimitsRegressionTest test` para verificar os casos em H2.
 
 ## Quem pode ver os lançamentos
 
@@ -87,7 +95,7 @@ O token identifica o proprietário em todas as operações. Uma conta administra
 | Método | Endpoint | Acesso e resultado |
 |---|---|---|
 | POST | `/transactions` | `USER` ou `ADMIN`: cria transação para a conta autenticada |
-| GET | `/transactions` | `USER` ou `ADMIN`: lista apenas as próprias transações |
+| GET | `/transactions` | `USER` ou `ADMIN`: lista as próprias transações por página |
 | GET | `/transactions/{id}` | `USER` ou `ADMIN`: busca uma transação da conta |
 | POST | `/admin/principals` | `ADMIN`: cria conta e entrega seu token uma única vez |
 | GET | `/admin/principals` | `ADMIN`: lista resumos sem tokens ou hashes |
@@ -100,8 +108,10 @@ O segredo aparece apenas na criação e na rotação. Evite imprimir `$financeFl
 
 Use `GET /me/export` para baixar os dados da própria conta. `POST /me/erasure-requests` com `{"confirm":true}` registra um pedido para análise humana. O titular acompanha o protocolo em `GET /me/erasure-requests`. A revisão não exclui dados automaticamente. O [guia de privacidade](docs/PRIVACIDADE.md) explica as opções de retenção, os limites da demonstração e como proteger a cópia exportada.
 
+Quem analisa o pedido precisa informar a versão consultada. No primeiro parecer, por exemplo, o corpo pode ser `{"version":0,"decision":"READY_FOR_MANUAL_ERASURE"}`. Uma decisão sobre uma versão antiga retorna `409`. Nesse caso, releia a fila e confira a decisão vigente antes de prosseguir.
+
 ## Testar e migrar
 
-Execute `./mvnw.cmd verify` no PowerShell ou `mvn verify` com Maven 3.10 e JDK 17. A suíte usa bancos de teste. [SchemaMigrationTest](src/test/java/com/financeflow/security/SchemaMigrationTest.java) verifica que o registro sem titular da V1 continua em quarentena e que duas compras do mesmo titular na V2 chegam à V3 com os dados originais e sem chaves de reenvio.
+Execute `./mvnw.cmd verify` no PowerShell ou `./mvnw verify` no Linux e no macOS com JDK 17. A suíte usa bancos de teste. [SchemaMigrationTest](src/test/java/com/financeflow/security/SchemaMigrationTest.java) verifica que o registro sem titular da V1 continua em quarentena e que duas compras do mesmo titular na V2 chegam à V3 com os dados originais e sem chaves de reenvio. A V4 mantém a última decisão disponível e inicia o histórico de revisões. O CI também testa a sequência de migrações em um PostgreSQL descartável.
 
 O Flyway não cria um baseline automaticamente. Antes de usar uma base existente, confira o esquema e teste a restauração de um backup em ambiente isolado. O [guia de acesso](docs/ACCESS_CONTROL.md) inclui o procedimento, exemplos com curl e os limites de privacidade. Para acesso fora da máquina, configure HTTPS e restrinja a rede.
