@@ -2,7 +2,9 @@
 
 Uma compra de R$ 150,90 só deve gerar uma notificação depois que o banco confirmar a gravação. Mas e se o cliente solicitar um canal que não existe? Descobrir o erro nessa hora deixaria a compra registrada e o cliente sem aviso.
 
-No FinanceFlow, o serviço valida o canal antes de salvar e o listener aguarda o commit para simular o envio. A API usa Java 17, Spring Boot e H2. Os canais disponíveis são `EMAIL`, `SMS` e `PUSH`. Todos escrevem uma mensagem fixa no log, sem expor o valor nem o titular.
+O FinanceFlow valida o canal e grava a compra junto com o aviso pendente. Se a aplicação parar depois do commit, a [fila de notificações](docs/OUTBOX.md) retoma o envio. Os canais `EMAIL`, `SMS` e `PUSH` simulam a entrega por meio de uma mensagem fixa no log, sem expor valores ou titulares.
+
+A API usa Java 17, Spring Boot, H2 na demonstração e PostgreSQL no perfil `prod`. Consulte o [contrato OpenAPI e o Swagger UI local](docs/api/README.md), as [métricas e cotas](docs/OPERACAO.md) e o [teste de restauração](docs/RECUPERACAO.md).
 
 [Fluxo de criação e padrões de projeto](docs/ARCHITECTURE.md) · [Credenciais e migração](docs/ACCESS_CONTROL.md) · [Privacidade, exportação e eliminação](docs/PRIVACIDADE.md) · [Testes no GitHub](https://github.com/MauricioTaguchi/finance-flow-api/actions/workflows/ci.yml)
 
@@ -114,6 +116,6 @@ Quem analisa o pedido precisa informar a versão consultada. No primeiro parecer
 
 ## Testar e migrar
 
-Execute `./mvnw.cmd verify` no PowerShell ou `./mvnw verify` no Linux e no macOS com JDK 17. A suíte usa bancos de teste. [SchemaMigrationTest](src/test/java/com/financeflow/security/SchemaMigrationTest.java) verifica que o registro sem titular da V1 continua em quarentena e que duas compras do mesmo titular na V2 chegam à V3 com os dados originais e sem chaves de reenvio. A V4 mantém a última decisão disponível e inicia o histórico de revisões. O CI também testa a sequência de migrações em um PostgreSQL descartável.
+Execute `./mvnw.cmd verify` no PowerShell ou `./mvnw verify` no Linux e no macOS com JDK 17. A suíte usa bancos de teste. [SchemaMigrationTest](src/test/java/com/financeflow/security/SchemaMigrationTest.java) verifica que o registro sem titular da V1 continua em quarentena e que duas compras do mesmo titular na V2 chegam à V3 com os dados originais e sem chaves de reenvio. A V4 mantém a última decisão disponível e inicia o histórico de revisões. A V5 cria a fila de avisos sem reenviar compras anteriores e acrescenta o índice da exportação. O CI também testa a sequência de migrações em um PostgreSQL descartável.
 
 O Flyway não cria um baseline automaticamente. Antes de usar uma base existente, confira o esquema e teste a restauração de um backup em ambiente isolado. O [guia de acesso](docs/ACCESS_CONTROL.md) inclui o procedimento, exemplos com curl e os limites de privacidade. Para acesso fora da máquina, configure HTTPS e restrinja a rede.

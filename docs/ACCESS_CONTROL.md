@@ -137,6 +137,7 @@ O esquema é controlado pelo Flyway:
 | `V2` | tabela `auth_principals` e referência de proprietário das transações |
 | `V3` | protocolos de eliminação e chave de reenvio por titular, sem preencher lançamentos antigos |
 | `V4` | versão do pedido e histórico das decisões, a partir da última revisão conhecida |
+| `V5` | fila de avisos pendentes e índice de exportação por titular |
 
 `spring.jpa.hibernate.ddl-auto=validate` impede atualização implícita do esquema pelo Hibernate. `spring.flyway.baseline-on-migrate=false` impede assumir automaticamente que uma base preexistente corresponde à versão esperada.
 
@@ -146,7 +147,7 @@ Para banco novo e vazio, a inicialização executa as migrações normalmente. P
 2. Interrompa gravadores e produza um backup consistente. Verifique a restauração em ambiente isolado; conserve uma cópia imutável do original.
 3. Compare tabelas, colunas, tipos, constraints, sequência de IDs e dados com o script `V1` entregue nesta versão. Confirme que não existe histórico Flyway incompatível.
 4. Se a base corresponder exatamente ao estado representado por `V1`, um operador autorizado pode executar **baseline explícito na versão `1`** usando uma instalação Flyway compatível e as credenciais do banco. O baseline registra o estado inicial; ele não reconstrói a tabela existente nem confirma que seus dados estão corretos.
-5. Na cópia restaurada, aplique as migrações pendentes até `V4`. Confira o estado e a versão de cada pedido e teste a inicialização do serviço. Verifique contagem de transações, integridade das referências e ausência de exposição de registros sem proprietário.
+5. Na cópia restaurada, aplique as migrações pendentes até `V5`. Confira o estado e a versão de cada pedido e teste a inicialização do serviço. Verifique contagem de transações, integridade das referências e ausência de exposição de registros sem proprietário.
 6. Somente após essa validação, repita o procedimento aprovado na base original com sua janela de manutenção e plano de retorno. Para o primeiro bootstrap dos principais, injete o token forte pelo mecanismo de segredos da implantação.
 
 Exemplo de **operação manual**, somente após as verificações acima:
@@ -178,7 +179,7 @@ env -i PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin LC_ALL=C \
 
 O script cria uma base temporária, executa os arquivos SQL em modo de usuário único e remove a base ao terminar. Nenhuma porta é aberta. A cada nova migração, inclua o cenário correspondente em `FIXTURES`. O ensaio falha se faltar uma versão ou se duas usarem o mesmo número.
 
-Na passagem da V3 para a V4, pedidos pendentes começam na versão zero, sem histórico. Cada pedido já analisado conserva a última decisão conhecida como versão um, com o revisor, a data e o prazo de revisão original, quando houver. O teste verifica se uma segunda decisão preserva a primeira. Também verifica se o banco rejeita reenvios duplicados, autorrevisão, versões inválidas e referências inexistentes. O ensaio cobre o SQL no PostgreSQL. A integração com Spring e Flyway usa H2.
+Na passagem da V3 para a V4, pedidos pendentes começam na versão zero, sem histórico. Cada pedido já analisado conserva a última decisão conhecida como versão um, com o revisor, a data e o prazo de revisão original, quando houver. O teste verifica se uma segunda decisão preserva a primeira. Também verifica se o banco rejeita reenvios duplicados, autorrevisão, versões inválidas e referências inexistentes. A V5 começa com a fila vazia e rejeita avisos duplicados ou com canal inválido. O [ensaio de recuperação](RECUPERACAO.md) testa o JAR completo com Spring, Flyway e PostgreSQL.
 
 ## Limites de privacidade
 

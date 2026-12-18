@@ -95,9 +95,45 @@ BEGIN
 END $$;
 """
 
-FIXTURES = {"V1": LEGACY, "V2": OWNED, "V3": RETRIES_AND_REQUESTS, "V4": REVIEW_HISTORY}
+NOTIFICATION_OUTBOX = """
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM notification_outbox)
+        OR (SELECT COUNT(*) FROM transactions) <> 6
+        OR EXISTS (TABLE expected_transactions EXCEPT TABLE transactions)
+        OR (SELECT COUNT(*) FROM erasure_review_history) <> 3 THEN
+        RAISE EXCEPTION 'V5 must preserve the ledger and start with no pending notifications';
+    END IF;
+    INSERT INTO notification_outbox (transaction_id, channel)
+        SELECT MIN(id), 'EMAIL' FROM transactions WHERE owner_id IS NOT NULL;
+    IF NOT EXISTS (SELECT 1 FROM notification_outbox
+                   WHERE attempts = 0 AND next_attempt_at <= CURRENT_TIMESTAMP) THEN
+        RAISE EXCEPTION 'A fresh notification must be immediately eligible';
+    END IF;
+    PERFORM transaction_id FROM notification_outbox WHERE next_attempt_at <= CURRENT_TIMESTAMP
+        ORDER BY next_attempt_at, transaction_id FETCH FIRST 1 ROW ONLY FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'The pending notification was not selected';
+    END IF;
+END $$;
+"""
+
+FIXTURES = {"V1": LEGACY, "V2": OWNED, "V3": RETRIES_AND_REQUESTS,
+            "V4": REVIEW_HISTORY, "V5": NOTIFICATION_OUTBOX}
 
 INVALID = [
+    ("duplicate notification", "23505", """
+        INSERT INTO notification_outbox SELECT * FROM notification_outbox;
+    """),
+    ("notification without a purchase", "23503", """
+        INSERT INTO notification_outbox (transaction_id, channel) VALUES (-1, 'SMS');
+    """),
+    ("invalid notification channel", "23514", """
+        UPDATE notification_outbox SET channel = 'UNKNOWN';
+    """),
+    ("negative attempt count", "23514", """
+        UPDATE notification_outbox SET attempts = -1;
+    """),
     ("duplicate retry", "23505", """
         INSERT INTO transactions (owner_id, description, transaction_value, category, created_at, retry_key_hash, retry_channel)
         SELECT owner_id, 'duplicate', 12, 'EXAMPLE', CURRENT_TIMESTAMP, retry_key_hash, retry_channel

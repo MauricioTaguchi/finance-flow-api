@@ -1,6 +1,5 @@
 package com.financeflow.event;
 
-import com.financeflow.strategy.NotificationStrategy;
-
-public record TransactionCreatedEvent(NotificationStrategy channel) {
+/** A wake-up signal. The database holds the work, including the selected channel. */
+public record TransactionCreatedEvent(long transactionId) {
 }

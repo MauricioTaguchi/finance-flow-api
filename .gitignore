@@ -11,3 +11,7 @@ data/
 *.trace.db
 *.log
 .DS_Store
+__pycache__/
+*.dump
+.env.local
+.env.*.local

@@ -1,6 +1,7 @@
 package com.financeflow.service;
 
 import com.financeflow.entity.Transaction;
+import com.financeflow.event.NotificationOutbox;
 import com.financeflow.event.TransactionCreatedEvent;
 import com.financeflow.factory.NotificationFactory;
 import com.financeflow.repository.TransactionRepository;
@@ -12,7 +13,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -25,22 +28,27 @@ public class TransactionService {
     private final ApplicationEventPublisher eventPublisher;
     private final CurrentPrincipal current;
     private final NotificationFactory notifications;
+    private final NotificationOutbox outbox;
+    private final TransactionTemplate purchase;
 
     public TransactionService(
             TransactionRepository repository,
             ApplicationEventPublisher eventPublisher,
             CurrentPrincipal current,
-            NotificationFactory notifications
+            NotificationFactory notifications,
+            NotificationOutbox outbox,
+            PlatformTransactionManager manager
     ) {
         this.repository = repository;
         this.eventPublisher = eventPublisher;
         this.current = current;
         this.notifications = notifications;
+        this.outbox = outbox;
+        this.purchase = new TransactionTemplate(manager);
     }
 
     public record Registration(Transaction transaction, boolean replayed) { }
 
-    @Transactional
     public Registration create(
             String description,
             BigDecimal value,
@@ -61,22 +69,29 @@ public class TransactionService {
         if (key != null && !key.matches("[A-Za-z0-9._:-]{1,128}")) {
             throw new IllegalArgumentException("Idempotency-Key inválida.");
         }
+        // Release the purchase connection before the immediate delivery attempt.
+        var registration = purchase.execute(status -> save(transaction, key, channel.getType()));
+        if (!registration.replayed()) {
+            eventPublisher.publishEvent(new TransactionCreatedEvent(registration.transaction().getId()));
+        }
+        return registration;
+    }
+
+    private Registration save(Transaction transaction, String key, String channel) {
         var ownerId = current.lockActive().getId();
         if (key != null) {
             String hash = TokenCodec.hash("tx:" + ownerId + ":" + key);
             var previous = repository.findByOwnerIdAndRetryKeyHash(ownerId, hash);
             if (previous.isPresent()) {
-                if (!previous.get().matchesRetry(transaction, channel.getType())) {
+                if (!previous.get().matchesRetry(transaction, channel)) {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "Chave usada em outra transação.");
                 }
                 return new Registration(previous.get(), true);
             }
-            transaction.rememberRetry(hash, channel.getType());
+            transaction.rememberRetry(hash, channel);
         }
         Transaction savedTransaction = repository.save(transaction);
-
-        eventPublisher.publishEvent(new TransactionCreatedEvent(channel));
-
+        outbox.enqueue(savedTransaction.getId(), channel);
         return new Registration(savedTransaction, false);
     }
 

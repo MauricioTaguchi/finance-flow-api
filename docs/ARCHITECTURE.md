@@ -21,9 +21,11 @@ flowchart TD
     V -->|Não| R
     V -->|Sim| K{"Chave já usada pelo titular?"}
     K -->|Sim| T["200 para repetição ou 409 para conteúdo diferente"]
-    K -->|Não| G["Repository: salvar com o proprietário"]
+    K -->|Não| G["Salvar a compra e o aviso na mesma transação"]
     G --> H["Commit da transação"]
     H --> I["Notificação simulada após commit"]
+    I -->|Falha| J["Reagendar aviso pendente"]
+    J --> I
 ```
 
 O serviço define o proprietário ao criar a transação. O cliente não escolhe o UUID de outro principal. Listagem e busca por identificador incluem o proprietário autenticado na consulta; conhecer o ID de outra transação não concede acesso. O mesmo escopo vale para administradores.
@@ -40,9 +42,9 @@ A entidade valida os textos normalizados contra `VARCHAR(255)`, inclusive quando
 
 O cabeçalho opcional `Idempotency-Key` aceita de 1 a 128 letras ASCII, números e os caracteres `.`, `_`, `:` e `-`. O serviço bloqueia a linha da conta durante a gravação, confere novamente o token e procura o hash da chave no escopo do UUID autenticado. Uma restrição de unicidade protege o par no banco. A comparação considera valor arredondado, textos normalizados e canal. Um rollback libera a chave junto com a compra.
 
-O serviço inclui somente o canal já validado em `TransactionCreatedEvent`. O listener chama `send` em `AFTER_COMMIT`. Se houver rollback, o listener não executa. Cada canal simulado registra uma mensagem fixa, sem incluir o conteúdo da transação ou a identidade do proprietário.
+A compra e a linha de `notification_outbox` são atômicas. O evento `TransactionCreatedEvent` carrega o identificador da compra. Após o commit, o processador tenta reservar a pendência, simula o envio e remove a linha em uma transação separada.
 
-Essa separação resolve a ordem das operações. Se um provedor real ficar indisponível depois do commit, o lançamento já estará salvo. Para garantir novas tentativas, seria necessário persistir também o aviso pendente e controlar envios duplicados.
+A [fila de avisos](OUTBOX.md) também verifica pendências vencidas após interrupções. Se a tentativa falhar, a compra permanece confirmada. O canal precisa aceitar uma chave de deduplicação antes de substituir a simulação por entrega externa.
 
 ## Administração separada dos dados financeiros
 
@@ -54,7 +56,7 @@ O papel administrativo não fornece uma listagem global de transações nem reat
 
 O primeiro administrador exige `APP_BOOTSTRAP_ADMIN_TOKEN` forte e sem valor padrão. `APP_BOOTSTRAP_ADMIN_USERNAME` permite escolher o nome inicial; seu padrão é `bootstrap-admin`. O bootstrap cria uma identidade somente na primeira inicialização de um banco sem principais. Ele não redefine a credencial de uma identidade existente.
 
-A inicialização falha se o banco novo não receber um token válido ou se uma base existente não possuir administrador ativo com credencial. O console H2 está desativado. O Flyway aplica as migrações até a V4. O serviço provisiona ou valida o administrador após preparar o esquema, antes de disponibilizar a porta HTTP. Para liberar tráfego, aguarde `UP` em `/actuator/health/readiness`. Hibernate valida o esquema, sem tentar atualizá-lo. Baseline automático está desativado. O padrão H2 em memória continua efêmero; uma URL de banco persistente deve ser configurada para manter principais entre reinicializações.
+A inicialização falha se o banco novo não receber um token válido ou se uma base existente não possuir administrador ativo com credencial. O console H2 está desativado. O Flyway aplica as migrações até a V5. O serviço provisiona ou valida o administrador após preparar o esquema, antes de disponibilizar a porta HTTP. Para liberar tráfego, aguarde `UP` em `/actuator/health/readiness`. Hibernate valida o esquema, sem tentar atualizá-lo. Baseline automático está desativado. O H2 em memória serve para demonstrações. O [perfil de produção](RECUPERACAO.md) exige PostgreSQL com configuração explícita.
 
 Transações legadas podem conservar proprietário nulo para permitir a evolução do esquema sem inventar titularidade. Essas linhas ficam em quarentena: as consultas da API só retornam registros vinculados ao principal autenticado. A existência de uma conta administrativa não autoriza adotar todos os registros anteriores.
 

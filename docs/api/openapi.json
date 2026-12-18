@@ -1,0 +1,1100 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "FinanceFlow",
+    "version": "1.0.0",
+    "description": "Registre compras, confira o extrato e acompanhe pedidos de privacidade. Os canais de notificação simulam a entrega.\n\n**Autenticação.** Envie uma única credencial individual em `Authorization: Bearer <token>`. Apenas as três sondas de saúde são públicas. O perfil ADMIN administra contas e pedidos, mas consulta apenas o próprio extrato. Use HTTPS fora da máquina local.\n\n**Limites padrão.** Até 300 chamadas de negócio por conta e por instância em janelas de 60 segundos. Em HTTP 429, aguarde os segundos de `Retry-After`. As rotas de monitoramento ficam fora da cota.\n\n**Exemplos fictícios.** O visualizador local permite apenas leitura. Não compartilhe credenciais, áudios nem arquivos exportados."
+  },
+  "servers": [{"url": "http://127.0.0.1:8080", "description": "Aplicação local na porta padrão"}],
+  "tags": [
+    {"name": "Compras", "description": "Operações sobre o extrato da conta autenticada."},
+    {
+      "name": "Minha privacidade",
+      "description": "Dados da conta e acompanhamento dos pedidos de eliminação."
+    },
+    {
+      "name": "Revisão de privacidade",
+      "description": "Exige ADMIN. A revisão não elimina automaticamente os dados."
+    },
+    {
+      "name": "Contas e credenciais",
+      "description": "Exige ADMIN. Guarde a credencial no momento da emissão."
+    },
+    {
+      "name": "Monitoramento",
+      "description": "Saúde pública sem detalhes. Informações e métricas exigem ADMIN."
+    }
+  ],
+  "security": [{"Bearer": []}],
+  "paths": {
+    "/transactions": {
+      "post": {
+        "tags": ["Compras"],
+        "operationId": "createTransaction",
+        "summary": "Registrar uma compra",
+        "description": "A compra e a pendência de notificação são registradas juntas. A entrega simulada ocorre após a confirmação no banco. Repetir a chave com os mesmos dados retorna 200 sem criar outra compra. Uma chave com conteúdo diferente retorna 409.",
+        "parameters": [{"$ref": "#/components/parameters/Key"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewTransaction"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "A mesma compra já estava registrada.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Transaction"}}}
+          },
+          "201": {
+            "description": "Nova compra registrada.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Transaction"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      },
+      "get": {
+        "tags": ["Compras"],
+        "operationId": "listTransactions",
+        "summary": "Consultar o extrato",
+        "description": "Ordenação por identificador decrescente. A lista começa na página zero. Avance enquanto X-Has-Next for true. Os parâmetros aceitam inteiros decimais não negativos, sem repetição.",
+        "parameters": [{"$ref": "#/components/parameters/Page"}, {"$ref": "#/components/parameters/Size"}],
+        "responses": {
+          "200": {
+            "description": "Lista da página solicitada, possivelmente vazia.",
+            "headers": {
+              "X-Page": {
+                "description": "Página atual a partir de zero.",
+                "schema": {"type": "integer", "format": "int64", "example": 0}
+              },
+              "X-Page-Size": {
+                "description": "Tamanho solicitado.",
+                "schema": {"type": "integer", "format": "int64", "example": 50}
+              },
+              "X-Has-Next": {"description": "Indica se há outra página.", "schema": {"type": "boolean", "example": false}}
+            },
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Transaction"}}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/transactions/{id}": {
+      "get": {
+        "tags": ["Compras"],
+        "operationId": "getTransaction",
+        "summary": "Consultar uma compra",
+        "description": "Busca pelo identificador numérico dentro da conta autenticada. Um identificador de outra conta também resulta em 404.",
+        "parameters": [{"$ref": "#/components/parameters/TransactionId"}],
+        "responses": {
+          "200": {
+            "description": "Compra pertencente à conta.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Transaction"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/me/export": {
+      "get": {
+        "tags": ["Minha privacidade"],
+        "operationId": "exportAccount",
+        "summary": "Baixar os dados da conta",
+        "description": "O servidor transmite um único arquivo com a conta, compras e protocolos. Aguarde a conclusão do download e descarte arquivos interrompidos. O arquivo não inclui credenciais.",
+        "responses": {
+          "200": {
+            "description": "Anexo financeflow.json.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              },
+              "Content-Disposition": {
+                "description": "Anexo JSON para armazenamento protegido.",
+                "schema": {"type": "string", "example": "attachment; filename=\"financeflow.json\""}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Export"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/me/erasure-requests": {
+      "get": {
+        "tags": ["Minha privacidade"],
+        "operationId": "listRequests",
+        "summary": "Consultar meu pedido",
+        "description": "Consulte a versão e a situação atual do pedido da própria conta.",
+        "responses": {
+          "200": {
+            "description": "Lista vazia ou protocolo da conta.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Ticket"}}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      },
+      "post": {
+        "tags": ["Minha privacidade"],
+        "operationId": "requestErasure",
+        "summary": "Solicitar revisão para eliminação",
+        "description": "Confirme explicitamente. Se já houver um pedido, o servidor devolve o protocolo existente. A aceitação não apaga dados.",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Confirmation"}}}
+        },
+        "responses": {
+          "202": {
+            "description": "Solicitação recebida ou protocolo já existente.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ticket"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/me/erasure-requests/{id}/history": {
+      "get": {
+        "tags": ["Minha privacidade"],
+        "operationId": "myReviewHistory",
+        "summary": "Consultar histórico de revisões",
+        "description": "Lista as revisões por versão crescente, sem identidade do revisor. Só o titular pode consultar o próprio protocolo.",
+        "parameters": [
+          {"$ref": "#/components/parameters/TicketId"},
+          {"$ref": "#/components/parameters/Page"},
+          {"$ref": "#/components/parameters/Size"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Página do histórico de decisões.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              },
+              "X-Has-More": {
+                "description": "Indica se ainda há itens para consultar.",
+                "schema": {"type": "boolean", "example": false}
+              }
+            },
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewEvent"}}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/admin/erasure-requests/{id}/history": {
+      "get": {
+        "tags": ["Revisão de privacidade"],
+        "operationId": "adminReviewHistory",
+        "summary": "Consultar histórico de revisões",
+        "description": "Lista as revisões por versão crescente, sem identidade do revisor. Exige ADMIN. Avance enquanto X-Has-More for true.",
+        "x-required-role": "ADMIN",
+        "parameters": [
+          {"$ref": "#/components/parameters/TicketId"},
+          {"$ref": "#/components/parameters/Page"},
+          {"$ref": "#/components/parameters/Size"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Página do histórico de decisões.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              },
+              "X-Has-More": {
+                "description": "Indica se ainda há itens para consultar.",
+                "schema": {"type": "boolean", "example": false}
+              }
+            },
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewEvent"}}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/admin/erasure-requests": {
+      "get": {
+        "tags": ["Revisão de privacidade"],
+        "operationId": "reviewQueue",
+        "summary": "Consultar a fila de revisão",
+        "description": "Sem parâmetros a resposta contém a fila completa. Com filtro ou paginação, a primeira página tem até 50 itens por padrão. Combine filtros e avance enquanto X-Has-More for true.",
+        "x-required-role": "ADMIN",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Situação atual do protocolo.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "example": "PENDING",
+              "enum": ["PENDING", "DEFERRED", "READY_FOR_MANUAL_ERASURE"]
+            }
+          },
+          {
+            "name": "due",
+            "in": "query",
+            "description": "true inclui pendentes e adiados com revisão até hoje em UTC. false não restringe a data.",
+            "required": false,
+            "schema": {"type": "boolean", "example": true, "default": false}
+          },
+          {"$ref": "#/components/parameters/Page"},
+          {"$ref": "#/components/parameters/Size"}
+        ],
+        "responses": {
+          "200": {
+            "description": "Protocolos e contas titulares.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              },
+              "X-Has-More": {
+                "description": "Indica se ainda há itens para consultar.",
+                "schema": {"type": "boolean", "example": false}
+              }
+            },
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/ReviewItem"}}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/admin/erasure-requests/{id}/review": {
+      "post": {
+        "tags": ["Revisão de privacidade"],
+        "operationId": "reviewErasure",
+        "summary": "Registrar a decisão de revisão",
+        "description": "Exige ADMIN diferente do titular. Informe a versão atual de um pedido PENDING ou DEFERRED. DEFERRED exige reviewOn em data futura UTC. READY_FOR_MANUAL_ERASURE não aceita data e apenas encaminha para execução manual.",
+        "x-required-role": "ADMIN",
+        "parameters": [{"$ref": "#/components/parameters/TicketId"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Review"}}}
+        },
+        "responses": {
+          "200": {
+            "description": "Protocolo atualizado com a nova versão.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Ticket"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/admin/retention-review": {
+      "get": {
+        "tags": ["Revisão de privacidade"],
+        "operationId": "checkRetention",
+        "summary": "Conferir o volume para revisão",
+        "description": "Apenas contagens de registros anteriores ao corte, inclusive os sem titular. Se o prazo não estiver configurado, configured é false e os demais campos são nulos. Esta consulta não apaga registros.",
+        "x-required-role": "ADMIN",
+        "responses": {
+          "200": {
+            "description": "Corte e totais para revisão.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Retention"}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/admin/principals": {
+      "get": {
+        "tags": ["Contas e credenciais"],
+        "operationId": "listAccounts",
+        "summary": "Consultar as contas",
+        "description": "Consulte identificadores, papéis, datas de criação e estado das contas sem recuperar credenciais.",
+        "x-required-role": "ADMIN",
+        "responses": {
+          "200": {
+            "description": "Contas cadastradas.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {
+              "application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Account"}}}
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      },
+      "post": {
+        "tags": ["Contas e credenciais"],
+        "operationId": "createAccount",
+        "summary": "Criar uma conta",
+        "description": "Escolha um identificador único, sem dados pessoais, e o menor privilégio necessário. Guarde o token de forma protegida assim que receber a resposta. Um identificador já cadastrado retorna 409.",
+        "x-required-role": "ADMIN",
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewAccount"}}}
+        },
+        "responses": {
+          "201": {
+            "description": "Conta criada. A credencial só é exibida nesta resposta.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Credential"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/admin/principals/{id}/rotate-token": {
+      "post": {
+        "tags": ["Contas e credenciais"],
+        "operationId": "rotateCredential",
+        "summary": "Substituir a credencial",
+        "description": "Invalida o token anterior e reativa a conta se estiver revogada. Entregue o novo valor por um canal protegido.",
+        "x-required-role": "ADMIN",
+        "parameters": [{"$ref": "#/components/parameters/AccountId"}],
+        "responses": {
+          "200": {
+            "description": "Nova credencial, exibida uma única vez.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Credential"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/admin/principals/{id}/revoke": {
+      "post": {
+        "tags": ["Contas e credenciais"],
+        "operationId": "revokeCredential",
+        "summary": "Revogar o acesso",
+        "description": "Desativa a credencial da conta. O servidor recusa a revogação do próprio administrador e do último administrador ativo.",
+        "x-required-role": "ADMIN",
+        "parameters": [{"$ref": "#/components/parameters/AccountId"}],
+        "responses": {
+          "204": {
+            "description": "Acesso revogado, sem corpo.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Evita armazenamento da resposta em cache.",
+                "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+              }
+            }
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "409": {"$ref": "#/components/responses/Conflict"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "500": {"$ref": "#/components/responses/ServerError"}
+        }
+      }
+    },
+    "/actuator/health": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "health",
+        "summary": "Verificar a saúde geral",
+        "description": "Estado agregado do serviço. Consulta pública sem detalhes internos. Não envie credenciais.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Estado atual da sonda.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": {"type": "string", "example": "UP"},
+                    "groups": {
+                      "type": "array",
+                      "items": {"type": "string", "example": "liveness"},
+                      "example": ["liveness", "readiness"]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Estado DOWN ou OUT_OF_SERVICE.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": {"type": "string", "example": "UP"},
+                    "groups": {
+                      "type": "array",
+                      "items": {"type": "string", "example": "liveness"},
+                      "example": ["liveness", "readiness"]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/actuator/health/liveness": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "liveness",
+        "summary": "Verificar se o processo está ativo",
+        "description": "Indica o estado de execução da aplicação. Consulta pública sem detalhes internos. Não envie credenciais.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Estado atual da sonda.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}
+          },
+          "503": {
+            "description": "Estado DOWN ou OUT_OF_SERVICE.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}
+          }
+        }
+      }
+    },
+    "/actuator/health/readiness": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "readiness",
+        "summary": "Verificar prontidão para receber tráfego",
+        "description": "A prontidão inclui o estado do banco de dados. Consulta pública sem detalhes internos. Não envie credenciais.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Estado atual da sonda.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}
+          },
+          "503": {
+            "description": "Estado DOWN ou OUT_OF_SERVICE.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Health"}}}
+          }
+        }
+      }
+    },
+    "/actuator/info": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "applicationInfo",
+        "summary": "Consultar informações do serviço",
+        "description": "Metadados disponibilizados pelo Actuator nesta instalação.",
+        "x-required-role": "ADMIN",
+        "responses": {
+          "200": {
+            "description": "Metadados disponíveis.",
+            "content": {"application/json": {"schema": {"type": "object", "additionalProperties": true}}}
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      }
+    },
+    "/actuator/metrics": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "metricNames",
+        "summary": "Listar as métricas",
+        "description": "Lista os nomes disponíveis. A presença de uma métrica pode depender do tráfego recebido.",
+        "x-required-role": "ADMIN",
+        "responses": {
+          "200": {
+            "description": "Nomes consultáveis nesta instância.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["names"],
+                  "properties": {"names": {"type": "array", "items": {"type": "string", "example": "jvm.memory.used"}}}
+                }
+              }
+            }
+          },
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"}
+        }
+      }
+    },
+    "/actuator/metrics/{requiredMetricName}": {
+      "get": {
+        "tags": ["Monitoramento"],
+        "operationId": "metricValue",
+        "summary": "Consultar uma métrica",
+        "description": "Use o nome exato devolvido pela listagem. Repita tag para combinar dimensões. Consulte os valores disponíveis antes de filtrar.",
+        "x-required-role": "ADMIN",
+        "parameters": [
+          {
+            "name": "requiredMetricName",
+            "in": "path",
+            "description": "Nome da métrica.",
+            "required": true,
+            "schema": {"type": "string", "example": "jvm.memory.used"}
+          },
+          {
+            "name": "tag",
+            "in": "query",
+            "description": "Filtro no formato chave:valor, por exemplo area:heap.",
+            "required": false,
+            "schema": {"type": "array", "items": {"type": "string", "example": "area:heap"}}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Medições e dimensões disponíveis.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Metric"}}}
+          },
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "Bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "base64url",
+        "description": "Token opaco individual gerado a partir de 32 bytes, codificado sem preenchimento. Nunca envie tokens na URL."
+      }
+    },
+    "parameters": {
+      "Page": {
+        "name": "page",
+        "in": "query",
+        "description": "Página a partir de zero. Envie o parâmetro uma única vez.",
+        "required": false,
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "example": 0,
+          "minimum": 0,
+          "maximum": 2147483647,
+          "default": 0
+        }
+      },
+      "Size": {
+        "name": "size",
+        "in": "query",
+        "description": "Itens por página. O produto page × size não pode superar 2.147.483.647.",
+        "required": false,
+        "schema": {"type": "integer", "format": "int64", "example": 50, "minimum": 1, "maximum": 100, "default": 50}
+      },
+      "Key": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Opcional. Envie desde a primeira tentativa. A chave fica associada à compra da conta. A repetição compara descrição, categoria, valor arredondado e canal. Use outra chave para outra compra.",
+        "required": false,
+        "schema": {
+          "type": "string",
+          "example": "compra-20260403-001",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+        }
+      },
+      "AccountId": {
+        "name": "id",
+        "in": "path",
+        "description": "UUID da conta que receberá a alteração.",
+        "required": true,
+        "schema": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"}
+      },
+      "TicketId": {
+        "name": "id",
+        "in": "path",
+        "description": "UUID do protocolo de eliminação.",
+        "required": true,
+        "schema": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"}
+      },
+      "TransactionId": {
+        "name": "id",
+        "in": "path",
+        "description": "Identificador da transação da própria conta.",
+        "required": true,
+        "schema": {"type": "integer", "format": "int64", "example": 42}
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Parâmetro, formato ou campo inválido. Verifique o tipo JSON e os limites.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {"$ref": "#/components/schemas/InputError"},
+                {"$ref": "#/components/schemas/ValidationError"}
+              ]
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Credencial ausente, malformada, revogada ou inválida.",
+        "headers": {
+          "Cache-Control": {
+            "description": "Evita armazenamento da resposta em cache.",
+            "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+          },
+          "WWW-Authenticate": {
+            "description": "Esquema de autenticação.",
+            "schema": {"type": "string", "example": "Bearer", "enum": ["Bearer"]}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [{"$ref": "#/components/schemas/Message"}],
+              "example": {"error": "Authentication required."}
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Acesso negado à conta, ao papel ou à operação.",
+        "headers": {
+          "Cache-Control": {
+            "description": "Evita armazenamento da resposta em cache.",
+            "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {"allOf": [{"$ref": "#/components/schemas/Message"}], "example": {"error": "Access denied."}}
+          }
+        }
+      },
+      "NotFound": {"description": "Registro inexistente ou indisponível para esta conta."},
+      "Conflict": {
+        "description": "Conflito de unicidade, versão, estado ou conteúdo da chave. Consulte o estado atual antes de repetir."
+      },
+      "RateLimit": {
+        "description": "Cota da conta atingida. Aguarde o intervalo informado.",
+        "headers": {
+          "Cache-Control": {
+            "description": "Evita armazenamento da resposta em cache.",
+            "schema": {"type": "string", "example": "no-store", "enum": ["no-store"]}
+          },
+          "Retry-After": {
+            "description": "Segundos até nova tentativa.",
+            "schema": {"type": "integer", "format": "int64", "example": 17, "minimum": 1}
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [{"$ref": "#/components/schemas/Message"}],
+              "example": {"error": "Limite de requisições atingido. Tente novamente mais tarde."}
+            }
+          }
+        }
+      },
+      "ServerError": {
+        "description": "Não foi possível concluir a resposta. Confira o extrato antes de repetir uma gravação."
+      }
+    },
+    "schemas": {
+      "Account": {
+        "type": "object",
+        "required": ["id", "username", "role", "active", "createdAt"],
+        "properties": {
+          "id": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"},
+          "username": {
+            "type": "string",
+            "example": "conta.exemplo",
+            "minLength": 3,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$"
+          },
+          "role": {"type": "string", "example": "USER", "enum": ["USER", "ADMIN"]},
+          "active": {"type": "boolean", "example": true},
+          "createdAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"}
+        }
+      },
+      "NewAccount": {
+        "type": "object",
+        "required": ["username", "role"],
+        "properties": {
+          "username": {
+            "type": "string",
+            "example": "conta.exemplo",
+            "minLength": 3,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$"
+          },
+          "role": {"type": "string", "example": "USER", "enum": ["USER", "ADMIN"]}
+        }
+      },
+      "Credential": {
+        "type": "object",
+        "required": ["principal", "token"],
+        "properties": {
+          "principal": {"$ref": "#/components/schemas/Account"},
+          "token": {
+            "type": "string",
+            "example": "[credencial omitida]",
+            "description": "Valor exibido uma única vez. O exemplo é um marcador sem validade.",
+            "readOnly": true
+          }
+        }
+      },
+      "Message": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {"error": {"type": "string", "example": "Dados inválidos."}}
+      },
+      "InputError": {
+        "type": "object",
+        "required": ["timestamp", "status", "error"],
+        "properties": {
+          "timestamp": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"},
+          "status": {"type": "integer", "format": "int64", "example": 400},
+          "error": {"type": "string", "example": "Dados inválidos."}
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "example": "UP",
+            "description": "Estado agregado da sonda, por exemplo UP, DOWN ou OUT_OF_SERVICE."
+          }
+        }
+      },
+      "Metric": {
+        "type": "object",
+        "required": ["name", "measurements", "availableTags"],
+        "properties": {
+          "name": {"type": "string", "example": "jvm.memory.used"},
+          "measurements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["statistic", "value"],
+              "properties": {
+                "statistic": {"type": "string", "example": "VALUE"},
+                "value": {"type": "number", "example": 31457280}
+              }
+            }
+          },
+          "availableTags": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["tag", "values"],
+              "properties": {
+                "tag": {"type": "string", "example": "area"},
+                "values": {"type": "array", "items": {"type": "string", "example": "heap"}}
+              }
+            }
+          },
+          "description": {"type": "string", "example": "Memória ocupada.", "nullable": true},
+          "baseUnit": {"type": "string", "example": "bytes", "nullable": true}
+        }
+      },
+      "ValidationError": {
+        "type": "object",
+        "required": ["timestamp", "status", "errors"],
+        "properties": {
+          "timestamp": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"},
+          "status": {"type": "integer", "format": "int64", "example": 400},
+          "errors": {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+            "example": {"description": "A descrição é obrigatória"}
+          }
+        }
+      },
+      "NewTransaction": {
+        "type": "object",
+        "required": ["description", "value", "category", "notificationType"],
+        "properties": {
+          "description": {
+            "type": "string",
+            "example": "Compra de exemplo",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Texto visível, sem caracteres de controle. O limite vale após remover espaços nas extremidades."
+          },
+          "value": {
+            "type": "number",
+            "example": 89.9,
+            "minimum": 0.01,
+            "description": "Número JSON em reais. O serviço arredonda para centavos com HALF_UP e aceita até 13 dígitos antes da vírgula após o arredondamento."
+          },
+          "category": {"type": "string", "example": "ALIMENTACAO", "minLength": 1, "maxLength": 255},
+          "notificationType": {
+            "type": "string",
+            "example": "EMAIL",
+            "enum": ["EMAIL", "PUSH", "SMS"],
+            "description": "Canal de notificação simulada. A leitura ignora caixa."
+          }
+        }
+      },
+      "Transaction": {
+        "type": "object",
+        "required": ["id", "description", "value", "category", "createdAt"],
+        "properties": {
+          "id": {"type": "integer", "format": "int64", "example": 42},
+          "description": {
+            "type": "string",
+            "example": "Compra de exemplo",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Texto visível, sem caracteres de controle. O limite vale após remover espaços nas extremidades."
+          },
+          "value": {"type": "number", "example": 89.9, "multipleOf": 0.01},
+          "category": {"type": "string", "example": "ALIMENTACAO", "minLength": 1, "maxLength": 255},
+          "createdAt": {
+            "type": "string",
+            "example": "2026-04-03T14:30:00",
+            "description": "Data e hora ISO sem sufixo de fuso. Novos registros usam UTC."
+          }
+        }
+      },
+      "ExportEntry": {
+        "type": "object",
+        "required": ["id", "description", "value", "category", "createdAt", "notificationType"],
+        "properties": {
+          "id": {"type": "integer", "format": "int64", "example": 42},
+          "description": {
+            "type": "string",
+            "example": "Compra de exemplo",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Texto visível, sem caracteres de controle. O limite vale após remover espaços nas extremidades."
+          },
+          "value": {"type": "number", "example": 89.9, "multipleOf": 0.01},
+          "category": {"type": "string", "example": "ALIMENTACAO", "minLength": 1, "maxLength": 255},
+          "createdAt": {
+            "type": "string",
+            "example": "2026-04-03T14:30:00",
+            "description": "Data e hora ISO sem sufixo de fuso. Novos registros usam UTC."
+          },
+          "notificationType": {
+            "type": "string",
+            "example": "EMAIL",
+            "nullable": true,
+            "description": "Canal registrado para repetição. Pode estar ausente em compras sem chave."
+          }
+        }
+      },
+      "Export": {
+        "type": "object",
+        "required": ["account", "transactions", "erasureRequests"],
+        "properties": {
+          "account": {"$ref": "#/components/schemas/Account"},
+          "transactions": {"type": "array", "items": {"$ref": "#/components/schemas/ExportEntry"}},
+          "erasureRequests": {"type": "array", "items": {"$ref": "#/components/schemas/Ticket"}}
+        }
+      },
+      "Confirmation": {
+        "type": "object",
+        "required": ["confirm"],
+        "properties": {
+          "confirm": {
+            "type": "boolean",
+            "example": true,
+            "enum": [true],
+            "description": "Envie o valor booleano true. O texto \"true\" é inválido."
+          }
+        }
+      },
+      "Ticket": {
+        "type": "object",
+        "required": ["id", "requestedAt", "status", "reviewedAt", "reviewOn", "version"],
+        "properties": {
+          "id": {"type": "string", "example": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e", "format": "uuid"},
+          "requestedAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"},
+          "status": {
+            "type": "string",
+            "example": "PENDING",
+            "enum": ["PENDING", "DEFERRED", "READY_FOR_MANUAL_ERASURE"]
+          },
+          "reviewedAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time", "nullable": true},
+          "reviewOn": {
+            "type": "string",
+            "example": "2030-06-30",
+            "format": "date",
+            "nullable": true,
+            "description": "Data futura em UTC no adiamento. Omita ou use null ao liberar para eliminação manual."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "example": 0,
+            "minimum": 0,
+            "description": "Versão inteira devolvida pelo servidor. Releia o pedido em caso de conflito."
+          }
+        },
+        "example": {
+          "id": "c779d7d7-5a96-4754-b9c4-1de70cb74b4e",
+          "requestedAt": "2026-04-03T14:30:00Z",
+          "status": "PENDING",
+          "reviewedAt": null,
+          "reviewOn": null,
+          "version": 0
+        }
+      },
+      "ReviewItem": {
+        "type": "object",
+        "required": ["ownerId", "request"],
+        "properties": {
+          "ownerId": {"type": "string", "example": "95f1c9db-b571-4797-8826-5b0f6636fe30", "format": "uuid"},
+          "request": {"$ref": "#/components/schemas/Ticket"}
+        }
+      },
+      "ReviewEvent": {
+        "type": "object",
+        "required": ["version", "status", "reviewedAt", "reviewOn"],
+        "properties": {
+          "version": {"type": "integer", "format": "int64", "example": 1, "minimum": 1},
+          "status": {"type": "string", "example": "DEFERRED", "enum": ["DEFERRED", "READY_FOR_MANUAL_ERASURE"]},
+          "reviewedAt": {"type": "string", "example": "2026-04-03T14:30:00Z", "format": "date-time"},
+          "reviewOn": {
+            "type": "string",
+            "example": "2030-06-30",
+            "format": "date",
+            "nullable": true,
+            "description": "Data futura em UTC no adiamento. Omita ou use null ao liberar para eliminação manual."
+          }
+        }
+      },
+      "Review": {
+        "type": "object",
+        "required": ["decision", "version"],
+        "properties": {
+          "decision": {"type": "string", "example": "DEFERRED", "enum": ["DEFERRED", "READY_FOR_MANUAL_ERASURE"]},
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "example": 0,
+            "minimum": 0,
+            "description": "Versão inteira devolvida pelo servidor. Releia o pedido em caso de conflito."
+          },
+          "reviewOn": {
+            "type": "string",
+            "example": "2030-06-30",
+            "format": "date",
+            "nullable": true,
+            "description": "Data futura em UTC no adiamento. Omita ou use null ao liberar para eliminação manual."
+          }
+        }
+      },
+      "Retention": {
+        "type": "object",
+        "required": ["configured", "before", "transactions", "unassigned"],
+        "properties": {
+          "configured": {"type": "boolean", "example": true},
+          "before": {
+            "type": "string",
+            "example": "2026-04-03T14:30:00",
+            "description": "Data e hora ISO sem sufixo de fuso. Novos registros usam UTC.",
+            "nullable": true
+          },
+          "transactions": {"type": "integer", "format": "int64", "example": 12, "nullable": true},
+          "unassigned": {"type": "integer", "format": "int64", "example": 1, "nullable": true}
+        }
+      }
+    }
+  }
+}
