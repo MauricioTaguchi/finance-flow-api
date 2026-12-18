@@ -11,6 +11,24 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TransactionTest {
 
     @Test
+    void validatesLengthsAfterTrimmingAndUppercasing() {
+        String full = "X".repeat(255);
+        Transaction saved = new Transaction(" " + full, BigDecimal.TEN, full + " ", null);
+        assertThat(saved.getDescription()).isEqualTo(full);
+        assertThat(saved.getCategory()).isEqualTo(full);
+        assertThatThrownBy(() -> new Transaction("Café", BigDecimal.TEN, "ß".repeat(128), null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void validatesTheRoundedValueAtTheLastCent() {
+        Transaction saved = new Transaction("Teste", new BigDecimal("9999999999999.994"), "Teste", null);
+        assertThat(saved.getValue()).isEqualByComparingTo("9999999999999.99");
+        assertThatThrownBy(() -> new Transaction("Teste", new BigDecimal("9999999999999.995"), "Teste", null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void rejectsAnAmountThatRoundsToZero() {
         assertThatThrownBy(() -> new Transaction("Mercado", new BigDecimal("0.004"), "TEST", null))
                 .isInstanceOf(IllegalArgumentException.class);

@@ -15,14 +15,18 @@ flowchart TD
     C -->|Não| D["Acesso negado"]
     C -->|Sim| E["Controller e Facade"]
     E --> F["Service: UUID autenticado"]
-    F --> V{"Canal cadastrado?"}
-    V -->|Não| R["HTTP 400, sem gravação"]
+    F --> L{"Textos e valor cabem nas colunas?"}
+    L -->|Não| R["HTTP 400, sem gravação"]
+    L -->|Sim| V{"Canal cadastrado?"}
+    V -->|Não| R
     V -->|Sim| G["Repository: salvar com o proprietário"]
     G --> H["Commit da transação"]
     H --> I["Notificação simulada após commit"]
 ```
 
 O serviço define o proprietário ao criar a transação. O cliente não escolhe o UUID de outro principal. Listagem e busca por identificador incluem o proprietário autenticado na consulta; conhecer o ID de outra transação não concede acesso. O mesmo escopo vale para administradores.
+
+A entidade valida os textos normalizados contra `VARCHAR(255)`, inclusive quando a conversão para maiúsculas aumenta a categoria. O mínimo é 0,01. O limite de `NUMERIC(15, 2)` considera o arredondamento `HALF_UP`. A partir de `9999999999999.995`, o valor arredondado teria 14 dígitos inteiros. A validação ocorre antes de chamar o repositório para evitar que o banco inclua trechos da compra no log de uma exceção. JSON inválido recebe uma mensagem genérica.
 
 | Padrão | Papel e motivo |
 |---|---|

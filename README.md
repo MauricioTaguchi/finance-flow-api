@@ -55,6 +55,12 @@ Invoke-RestMethod `
 
 A criação retorna `201`. A lista deve trazer a compra de mercado. Repita o POST de compra com `"notificationType":"UNKNOWN"` e consulte o extrato outra vez. A API devolve `400` e a quantidade de lançamentos fica igual. O teste [unknownChannelLeavesTheLedgerUnchanged](src/test/java/com/financeflow/security/AccessControlIntegrationTest.java) reproduz esse caso.
 
+## Limites da compra
+
+Descrição e categoria admitem até 255 caracteres cada, depois de remover espaços nas pontas e converter a categoria em maiúsculas. O campo `value` recebe um número a partir de 0,01. A API arredonda para centavos com `HALF_UP`. Por exemplo, `10.125` vira `10.13`.
+
+O valor arredondado cabe em até 13 dígitos inteiros. Assim, `9999999999999.994` cabe na coluna e `9999999999999.995` ultrapassa o limite. Dados fora dos limites retornam HTTP 400 antes da gravação e da notificação. Execute `mvn -Dtest=TransactionLimitsRegressionTest test` para verificar os casos em H2.
+
 ## Quem pode ver os lançamentos
 
 O token identifica o proprietário em todas as operações. Uma conta administrativa pode criar outras contas e trocar as credenciais delas. Ao consultar o extrato, vê apenas as próprias transações.
