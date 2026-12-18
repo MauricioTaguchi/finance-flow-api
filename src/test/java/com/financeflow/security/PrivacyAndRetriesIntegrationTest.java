@@ -4,6 +4,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
@@ -19,9 +21,11 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -38,7 +42,14 @@ class PrivacyAndRetriesIntegrationTest {
     static final String REQUEST = "/me/erasure-requests";
     static final String QUEUE = "/admin/erasure-requests";
     static final String CONFIRM = "{\"confirm\":true}";
-    static final String READY = "{\"decision\":\"READY_FOR_MANUAL_ERASURE\"}";
+    static String ready(long version) {
+        return "{\"decision\":\"READY_FOR_MANUAL_ERASURE\",\"version\":" + version + "}";
+    }
+
+    static String defer(long version, LocalDate date) {
+        return "{\"decision\":\"DEFERRED\",\"reviewOn\":\"" + date + "\",\"version\":" + version + "}";
+    }
+
     static final String PURCHASE = """
         {"description":"Private entry","category":"market","value":10.125,"notificationType":"EMAIL"}
         """;
@@ -83,7 +94,7 @@ class PrivacyAndRetriesIntegrationTest {
         Account user = account("USER");
         mvc.perform(get(QUEUE).header("Authorization", user.auth)).andExpect(status().isForbidden());
         mvc.perform(get("/admin/retention-review").header("Authorization", user.auth)).andExpect(status().isForbidden());
-        send(user.auth, QUEUE + "/" + UUID.randomUUID() + "/review", READY).andExpect(status().isForbidden());
+        send(user.auth, QUEUE + "/" + UUID.randomUUID() + "/review", ready(0)).andExpect(status().isForbidden());
         send(ADMIN, "/admin/principals/" + user.id + "/revoke", "").andExpect(status().isNoContent());
         mvc.perform(get("/me/export").header("Authorization", user.auth)).andExpect(status().isUnauthorized());
         send(user.auth, REQUEST, CONFIRM).andExpect(status().isUnauthorized());
@@ -130,20 +141,131 @@ class PrivacyAndRetriesIntegrationTest {
                 .andExpect(jsonPath("$.status").value("PENDING")));
         assertThat(read(send(owner.auth, REQUEST, CONFIRM))).isEqualTo(receipt);
         String path = QUEUE + "/" + receipt.get("id").asText() + "/review";
-        send(owner.auth, path, READY).andExpect(status().isForbidden());
-        send(ADMIN, path, "{\"decision\":\"DEFERRED\"}").andExpect(status().isBadRequest());
-        send(ADMIN, path, "{\"decision\":\"DEFERRED\",\"reviewOn\":\"2001-01-01\"}")
+        send(owner.auth, path, ready(0)).andExpect(status().isForbidden());
+        send(ADMIN, path, "{\"decision\":\"DEFERRED\",\"version\":0}").andExpect(status().isBadRequest());
+        send(ADMIN, path, defer(0, LocalDate.of(2001, 1, 1)))
                 .andExpect(status().isBadRequest());
-        String next = LocalDate.now(ZoneOffset.UTC).plusDays(10).toString();
-        send(ADMIN, path, "{\"decision\":\"DEFERRED\",\"reviewOn\":\"" + next + "\"}")
-                .andExpect(status().isOk()).andExpect(jsonPath("$.reviewOn").value(next));
-        send(ADMIN, path, READY).andExpect(status().isOk());
-        send(ADMIN, path, READY).andExpect(status().isConflict());
+        LocalDate next = LocalDate.now(ZoneOffset.UTC).plusDays(10);
+        send(ADMIN, path, defer(0, next)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.reviewOn").value(next.toString()));
+        send(ADMIN, path, ready(1)).andExpect(status().isOk());
+        send(ADMIN, path, ready(2)).andExpect(status().isConflict());
         mvc.perform(get(REQUEST).header("Authorization", owner.auth))
                 .andExpect(jsonPath("$[0].status").value("READY_FOR_MANUAL_ERASURE"))
                 .andExpect(jsonPath("$[0].reviewedBy").doesNotExist());
         var queue = read(mvc.perform(get(QUEUE).header("Authorization", ADMIN)).andExpect(status().isOk()));
         assertThat(queue.toString()).contains(owner.id.toString()).doesNotContain("description", "value", "username", "token");
+    }
+
+    @Test void reviewVersionRequiresANonNegativeJsonInteger() throws Exception {
+        var owner = account("USER");
+        var receipt = read(send(owner.auth, REQUEST, CONFIRM).andExpect(jsonPath("$.version").value(0)));
+        String path = QUEUE + "/" + receipt.get("id").asText() + "/review";
+        send(ADMIN, path, "{\"decision\":\"READY_FOR_MANUAL_ERASURE\"}").andExpect(status().isBadRequest());
+        for (String invalid : List.of("null", "-1", "\"0\"", "0.0", "0e0", "true", "[]", "{}", "9223372036854775808")) {
+            send(ADMIN, path, "{\"decision\":\"READY_FOR_MANUAL_ERASURE\",\"version\":" + invalid + "}")
+                    .andExpect(status().isBadRequest());
+        }
+        assertThat(read(send(owner.auth, REQUEST, CONFIRM))).isEqualTo(receipt);
+    }
+
+    JsonNode queuedRequest(Account reviewer, UUID requestId) throws Exception {
+        var queue = read(mvc.perform(get(QUEUE).header("Authorization", reviewer.auth)).andExpect(status().isOk()));
+        for (var item : queue) {
+            if (requestId.toString().equals(item.at("/request/id").asText())) return item.get("request");
+        }
+        throw new AssertionError("Request missing from the queue");
+    }
+
+    @Test void staleReviewCannotReplaceAnotherReviewersDeferral() throws Exception {
+        var owner = account("USER");
+        var first = account("ADMIN");
+        var second = account("ADMIN");
+        UUID id = UUID.fromString(read(send(owner.auth, REQUEST, CONFIRM)).get("id").asText());
+        String path = QUEUE + "/" + id + "/review";
+        long initial = queuedRequest(first, id).get("version").longValue();
+        assertThat(queuedRequest(second, id).get("version").longValue()).isEqualTo(initial);
+        LocalDate date = LocalDate.now(ZoneOffset.UTC).plusDays(7);
+        send(first.auth, path, defer(initial, date)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(1));
+        send(second.auth, path, ready(initial)).andExpect(status().isConflict());
+        var updated = queuedRequest(second, id);
+        assertThat(updated.get("reviewOn").asText()).isEqualTo(date.toString());
+
+        long seen = updated.get("version").longValue();
+        send(second.auth, path, defer(seen, date.plusDays(1))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(2));
+        send(first.auth, path, defer(seen, date.plusDays(2))).andExpect(status().isConflict());
+        send(first.auth, path, ready(seen)).andExpect(status().isConflict());
+        mvc.perform(get(REQUEST).header("Authorization", owner.auth))
+                .andExpect(jsonPath("$[0].reviewOn").value(date.plusDays(1).toString()))
+                .andExpect(jsonPath("$[0].version").value(2));
+        send(first.auth, path, ready(2)).andExpect(status().isOk()).andExpect(jsonPath("$.version").value(3));
+
+        assertThat(jdbc.queryForList("""
+                SELECT reviewed_by FROM erasure_review_history WHERE request_id = ? ORDER BY review_version
+                """, UUID.class, id)).containsExactly(first.id, second.id, first.id);
+        assertThat(jdbc.queryForList("""
+                SELECT review_on FROM erasure_review_history WHERE request_id = ? ORDER BY review_version
+                """, LocalDate.class, id)).containsExactly(date, date.plusDays(1), null);
+        var export = read(mvc.perform(get("/me/export").header("Authorization", owner.auth))
+                .andExpect(jsonPath("$.erasureRequests[0].version").value(3)));
+        assertThat(export.toString()).doesNotContain(first.id.toString(), second.id.toString(), "reviewedBy");
+    }
+
+    @Test void concurrentReviewsOfOneVersionAppendOnlyTheWinningDecision() throws Exception {
+        var owner = account("USER");
+        var reviewers = List.of(account("ADMIN"), account("ADMIN"));
+        UUID id = UUID.fromString(read(send(owner.auth, REQUEST, CONFIRM)).get("id").asText());
+        String path = QUEUE + "/" + id + "/review";
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var calls = reviewers.stream().map(reviewer -> executor.submit(() -> {
+                start.await();
+                return send(reviewer.auth, path, defer(0, LocalDate.now(ZoneOffset.UTC).plusDays(5)))
+                        .andReturn().getResponse().getStatus();
+            })).toList();
+            start.countDown();
+            assertThat(List.of(calls.get(0).get(10, TimeUnit.SECONDS), calls.get(1).get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM erasure_review_history WHERE request_id = ?
+                """, Integer.class, id)).isEqualTo(1);
+        assertThat(queuedRequest(reviewers.get(0), id).get("version").longValue()).isEqualTo(1L);
+    }
+
+    @Test
+    @ResourceLock(Resources.TIME_ZONE)
+    void purchasesRetentionAndReviewDatesStayInUtcWhenJvmZoneChanges() throws Exception {
+        var original = TimeZone.getDefault();
+        try {
+            var owner = account("USER");
+            TimeZone.setDefault(TimeZone.getTimeZone("GMT+14:00"));
+            LocalDateTime start = LocalDateTime.now(ZoneOffset.UTC).minusSeconds(1);
+            var created = read(purchase(owner, "utc", PURCHASE).andExpect(status().isCreated()));
+            LocalDateTime time = LocalDateTime.parse(created.get("createdAt").asText());
+            assertThat(time).isBetween(start, LocalDateTime.now(ZoneOffset.UTC));
+            var id = read(send(owner.auth, REQUEST, CONFIRM)).get("id").asText();
+            String path = QUEUE + "/" + id + "/review";
+            send(ADMIN, path, defer(0, LocalDate.now(ZoneOffset.UTC).plusDays(1))).andExpect(status().isOk());
+
+            TimeZone.setDefault(TimeZone.getTimeZone("GMT-12:00"));
+            var exported = read(mvc.perform(get("/me/export").header("Authorization", owner.auth))
+                    .andExpect(status().isOk()));
+            assertThat(exported.at("/transactions/0/createdAt")).isEqualTo(created.get("createdAt"));
+            assertThat(jdbc.queryForObject("SELECT created_at FROM transactions WHERE owner_id = ?",
+                    LocalDateTime.class, owner.id)).isEqualTo(time);
+            var cutoff = read(mvc.perform(get("/admin/retention-review").header("Authorization", ADMIN))
+                    .andExpect(status().isOk())).get("before").asText();
+            assertThat(LocalDateTime.parse(cutoff)).isBetween(start.minusDays(30), LocalDateTime.now(ZoneOffset.UTC).minusDays(30));
+            send(ADMIN, path, defer(1, LocalDate.now(ZoneOffset.UTC))).andExpect(status().isBadRequest());
+        } finally {
+            TimeZone.setDefault(original);
+        }
     }
 
     @Test void reviewThresholdDoesNotDeleteEvenAfterAuthorization() throws Exception {
@@ -155,7 +277,7 @@ class PrivacyAndRetriesIntegrationTest {
                 VALUES ('Old legacy','OLD',10,TIMESTAMP '2000-01-01 12:00:00')
                 """);
         JsonNode receipt = read(send(owner.auth, REQUEST, CONFIRM));
-        send(ADMIN, QUEUE + "/" + receipt.get("id").asText() + "/review", READY).andExpect(status().isOk());
+        send(ADMIN, QUEUE + "/" + receipt.get("id").asText() + "/review", ready(0)).andExpect(status().isOk());
         mvc.perform(get("/admin/retention-review").header("Authorization", ADMIN))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.configured").value(true))
                 .andExpect(jsonPath("$.transactions").value(2)).andExpect(jsonPath("$.unassigned").value(1));

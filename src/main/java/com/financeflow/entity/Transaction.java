@@ -7,10 +7,13 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
 import java.util.UUID;
@@ -50,6 +53,8 @@ public class Transaction {
     @Column(nullable = false, length = TEXT_LIMIT)
     private String category;
 
+    // Bind LocalDateTime directly. A conversion through java.sql.Timestamp uses the JVM zone.
+    @JdbcTypeCode(SqlTypes.LOCAL_DATE_TIME)
     @Column(nullable = false)
     private LocalDateTime createdAt;
 
@@ -81,7 +86,8 @@ public class Transaction {
             throw new IllegalArgumentException("Descrição e categoria devem ter até 255 caracteres cada.");
         }
         // Match TIMESTAMP(6) so the creation response and later reads agree.
-        this.createdAt = (createdAt == null ? LocalDateTime.now() : createdAt).truncatedTo(ChronoUnit.MICROS);
+        this.createdAt = (createdAt == null ? LocalDateTime.now(ZoneOffset.UTC) : createdAt)
+                .truncatedTo(ChronoUnit.MICROS);
     }
 
     public Long getId() {

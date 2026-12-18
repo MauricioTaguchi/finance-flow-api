@@ -79,6 +79,62 @@ class AccessControlIntegrationTest {
             .andExpect(jsonPath("$").isEmpty());
     }
 
+    @Test void pagesContainOnlyTheOwnersPurchasesInDescendingIdOrder() throws Exception {
+        Account buyer = provision("USER");
+        Account other = provision("USER");
+        String auth = "Bearer " + buyer.token();
+        long first = create(buyer, "First");
+        create(other, "Another account");
+        long second = create(buyer, "Second");
+        long last = create(buyer, "Last");
+        mvc.perform(get("/transactions").header("Authorization", auth).param("size", "2"))
+            .andExpect(status().isOk()).andExpect(header().string("X-Page", "0"))
+            .andExpect(header().string("X-Page-Size", "2"))
+            .andExpect(header().string("X-Has-Next", "true"))
+            .andExpect(jsonPath("$.length()").value(2))
+            .andExpect(jsonPath("$[0].id").value(last)).andExpect(jsonPath("$[1].id").value(second));
+        mvc.perform(get("/transactions").header("Authorization", auth).param("page", "1").param("size", "2"))
+            .andExpect(status().isOk()).andExpect(header().string("X-Has-Next", "false"))
+            .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].id").value(first));
+        mvc.perform(get("/transactions").header("Authorization", auth).param("page", "2").param("size", "2"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$").isEmpty())
+            .andExpect(header().string("X-Has-Next", "false"));
+    }
+
+    @Test void defaultPageIsBoundedAndDoesNotTruncateThePersonalExport() throws Exception {
+        Account owner = provision("USER");
+        String auth = "Bearer " + owner.token();
+        for (int i = 0; i < 51; i++) {
+            jdbc.update("INSERT INTO transactions (description, category, transaction_value, created_at, owner_id) "
+                    + "VALUES ('Sample', 'TEST', 1.00, CURRENT_TIMESTAMP, ?)", owner.id());
+        }
+        mvc.perform(get("/transactions").header("Authorization", auth))
+            .andExpect(status().isOk()).andExpect(header().string("X-Page-Size", "50"))
+            .andExpect(header().string("X-Has-Next", "true")).andExpect(jsonPath("$.length()").value(50));
+        mvc.perform(get("/transactions").header("Authorization", auth).param("size", "100"))
+            .andExpect(status().isOk()).andExpect(header().string("X-Has-Next", "false"))
+            .andExpect(jsonPath("$.length()").value(51));
+        mvc.perform(get("/me/export").header("Authorization", auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.transactions.length()").value(51));
+    }
+
+    @Test void invalidOrAmbiguousPageParametersFailBeforeQuerying() throws Exception {
+        for (String field : List.of("page", "size")) {
+            for (String invalid : List.of("", "-1", "1.5", " ", "a", "2147483648", "0,1")) {
+                mvc.perform(get("/transactions").header("Authorization", "Bearer " + ADMIN)
+                        .param(field, invalid)).andExpect(status().isBadRequest());
+            }
+            mvc.perform(get("/transactions").header("Authorization", "Bearer " + ADMIN)
+                    .param(field, "1", "2")).andExpect(status().isBadRequest());
+        }
+        for (String size : List.of("0", "101")) {
+            mvc.perform(get("/transactions").header("Authorization", "Bearer " + ADMIN)
+                    .param("size", size)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(get("/transactions").header("Authorization", "Bearer " + ADMIN)
+                .param("page", "2147483647").param("size", "2")).andExpect(status().isBadRequest());
+    }
+
     @Test void anonymousAndNonBearerRequestsCannotReadOrWrite() throws Exception {
         mvc.perform(get("/transactions")).andExpect(status().isUnauthorized());
         mvc.perform(get("/transactions/1")).andExpect(status().isUnauthorized());
