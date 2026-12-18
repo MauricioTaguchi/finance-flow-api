@@ -1,57 +1,107 @@
-# FinanceFlow API — Design Patterns Lab
+# FinanceFlow API
 
-API REST em Java 17/Spring Boot criada para demonstrar padrões GoF em um fluxo financeiro pequeno, testável e fácil de discutir em entrevista técnica.
+Uma compra de R$ 150,90 só deve gerar uma notificação depois que o banco confirmar a gravação. Mas e se o cliente solicitar um canal que não existe? Descobrir o erro nessa hora deixaria a compra registrada e o cliente sem aviso.
 
-[![CI](https://github.com/MauricioTaguchi/finance-flow-api/actions/workflows/ci.yml/badge.svg)](https://github.com/MauricioTaguchi/finance-flow-api/actions/workflows/ci.yml)
+No FinanceFlow, o serviço valida o canal antes de salvar e o listener aguarda o commit para simular o envio. A API usa Java 17, Spring Boot e H2. Os canais disponíveis são `EMAIL`, `SMS` e `PUSH`. Todos escrevem uma mensagem fixa no log, sem expor o valor nem o titular.
 
-## O que o projeto demonstra
+[Fluxo de criação e padrões de projeto](docs/ARCHITECTURE.md) · [Credenciais e migração](docs/ACCESS_CONTROL.md) · [Privacidade, exportação e eliminação](docs/PRIVACIDADE.md) · [Testes no GitHub](https://github.com/MauricioTaguchi/finance-flow-api/actions/workflows/ci.yml)
 
-| Padrão | Aplicação |
-|---|---|
-| Strategy | canais Email, SMS e Push implementam o mesmo contrato |
-| Factory | seleciona o canal dinamicamente e valida tipos inválidos |
-| Observer | evento desacopla o cadastro da notificação |
-| Facade | concentra a orquestração exposta ao controller |
-| Repository | Spring Data JPA abstrai a persistência |
+## Registrar a primeira compra
 
-O listener executa somente **depois do commit**, evitando notificar uma transação revertida. As entidades também protegem invariantes de valor, descrição e categoria, independentemente da validação HTTP.
+Use JDK 17 e uma sessão nova de PowerShell no Windows. O exemplo usa o H2 em memória e escuta em `127.0.0.1:8080`. Ao encerrar a aplicação, o banco perde as contas e os lançamentos. Se já houver uma base configurada, leia o [procedimento de migração](docs/ACCESS_CONTROL.md) antes de iniciar.
 
-[Veja o diagrama e as decisões](docs/ARCHITECTURE.md).
-
-## Executar
+Na raiz do projeto, gere 32 bytes aleatórios para o primeiro administrador. O servidor inicia em outra janela e herda a credencial. Mantenha este terminal aberto para os próximos comandos.
 
 ```powershell
-.\mvnw.cmd spring-boot:run
+$financeFlowBytes = New-Object byte[] 32
+$financeFlowRandom = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$financeFlowRandom.GetBytes($financeFlowBytes)
+$financeFlowRandom.Dispose()
+$financeFlowAdminToken = [Convert]::ToBase64String($financeFlowBytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+$env:APP_BOOTSTRAP_ADMIN_TOKEN = $financeFlowAdminToken
+$env:APP_BOOTSTRAP_ADMIN_USERNAME = 'bootstrap-admin'
+
+Start-Process -FilePath '.\mvnw.cmd' -ArgumentList 'spring-boot:run'
+Remove-Item Env:APP_BOOTSTRAP_ADMIN_TOKEN
+Remove-Item Env:APP_BOOTSTRAP_ADMIN_USERNAME
 ```
 
-API: `http://localhost:8080` · Health: `http://localhost:8080/actuator/health` · H2: `http://localhost:8080/h2-console`
-
-## Exemplo
+Quando `http://127.0.0.1:8080/actuator/health` responder com `UP`, crie uma conta comum, registre a compra e consulte o extrato.
 
 ```powershell
-curl.exe -X POST http://localhost:8080/transactions `
-  -H "Content-Type: application/json" `
-  -d '{"description":"Mercado","value":150.90,"category":"ALIMENTACAO","notificationType":"EMAIL"}'
+$financeFlowAdminHeaders = @{ Authorization = "Bearer $financeFlowAdminToken" }
+$financeFlowAccount = Invoke-RestMethod `
+  -Method Post `
+  -Uri 'http://127.0.0.1:8080/admin/principals' `
+  -Headers $financeFlowAdminHeaders `
+  -ContentType 'application/json' `
+  -Body '{"username":"mauricio-local","role":"USER"}'
+
+$financeFlowUserToken = $financeFlowAccount.token
+$financeFlowUserHeaders = @{ Authorization = "Bearer $financeFlowUserToken" }
+
+$financeFlowPurchase = @{
+  Method = 'Post'
+  Uri = 'http://127.0.0.1:8080/transactions'
+  Headers = @{
+    Authorization = $financeFlowUserHeaders.Authorization
+    'Idempotency-Key' = [Guid]::NewGuid().ToString()
+  }
+  ContentType = 'application/json'
+  Body = '{"description":"Mercado","value":150.90,"category":"ALIMENTACAO","notificationType":"EMAIL"}'
+}
+Invoke-RestMethod @financeFlowPurchase
+
+Invoke-RestMethod `
+  -Method Get `
+  -Uri 'http://127.0.0.1:8080/transactions' `
+  -Headers $financeFlowUserHeaders
 ```
 
-| Método | Endpoint | Resultado |
+A criação retorna `201`. A lista deve trazer a compra de mercado. Para testar um canal inválido, tente registrar outra compra com `"notificationType":"UNKNOWN"` e consulte o extrato outra vez. A API devolve `400` e a quantidade de lançamentos fica igual. O teste [unknownChannelLeavesTheLedgerUnchanged](src/test/java/com/financeflow/security/AccessControlIntegrationTest.java) reproduz esse caso.
+
+## Se a resposta da compra se perder
+
+O exemplo envia `Idempotency-Key` **desde a primeira tentativa**. Se a resposta se perder, repita apenas este comando na mesma sessão para reutilizar a chave e os dados da compra.
+
+```powershell
+Invoke-RestMethod @financeFlowPurchase
+```
+
+Cada execução do bloco que define `$financeFlowPurchase` gera um UUID novo. Reserve uma nova chave para uma nova compra. Não use dados pessoais nem o token como chave.
+
+O primeiro envio bem-sucedido retorna `201`. A mesma conta, chave e compra normalizada retornam `200` com o lançamento original, sem segunda notificação. Se o conteúdo ou o canal mudar para outro valor válido, a resposta é `409`. Duas contas distintas podem usar a mesma chave. A proteção dura enquanto o registro estiver na base.
+
+Se o primeiro envio foi sem chave, confira o extrato antes de repetir a compra. Acrescentar uma chave só na segunda tentativa pode duplicar o lançamento.
+
+## Limites da compra
+
+Descrição e categoria admitem até 255 caracteres cada, depois de remover espaços nas pontas e converter a categoria em maiúsculas. O campo `value` recebe um número a partir de 0,01. A API arredonda para centavos com `HALF_UP`. Por exemplo, `10.125` vira `10.13`.
+
+O valor arredondado cabe em até 13 dígitos inteiros. Assim, `9999999999999.994` cabe na coluna e `9999999999999.995` ultrapassa o limite. Dados fora dos limites retornam HTTP 400 antes da gravação e da notificação. Execute `mvn -Dtest=TransactionLimitsRegressionTest test` para verificar os casos em H2.
+
+## Quem pode ver os lançamentos
+
+O token identifica o proprietário em todas as operações. Uma conta administrativa pode criar outras contas e trocar as credenciais delas. Ao consultar o extrato, vê apenas as próprias transações.
+
+| Método | Endpoint | Acesso e resultado |
 |---|---|---|
-| POST | `/transactions` | cria e publica evento |
-| GET | `/transactions` | lista transações |
-| GET | `/transactions/{id}` | busca por identificador |
+| POST | `/transactions` | `USER` ou `ADMIN`: cria transação para a conta autenticada |
+| GET | `/transactions` | `USER` ou `ADMIN`: lista apenas as próprias transações |
+| GET | `/transactions/{id}` | `USER` ou `ADMIN`: busca uma transação da conta |
+| POST | `/admin/principals` | `ADMIN`: cria conta e entrega seu token uma única vez |
+| GET | `/admin/principals` | `ADMIN`: lista resumos sem tokens ou hashes |
+| POST | `/admin/principals/{id}/rotate-token` | `ADMIN`: substitui o token e reativa a conta |
+| POST | `/admin/principals/{id}/revoke` | `ADMIN`: desativa a conta e revoga sua credencial |
 
-## Qualidade
+O segredo aparece apenas na criação e na rotação. Evite imprimir `$financeFlowAccount`. Para uma instalação persistente, guarde os tokens em um gerenciador de segredos. A rotação invalida o token antigo. A API bloqueia a revogação da própria conta e protege o último administrador ativo.
 
-```powershell
-.\mvnw.cmd verify
-```
+## Privacidade
 
-A suíte cobre regras de domínio, seleção da Strategy e contexto Spring. O pipeline gera relatório JaCoCo e o Dependabot acompanha Maven e GitHub Actions.
+Use `GET /me/export` para baixar os dados da própria conta. `POST /me/erasure-requests` com `{"confirm":true}` registra um pedido para análise humana. O titular acompanha o protocolo em `GET /me/erasure-requests`. A revisão não exclui dados automaticamente. O [guia de privacidade](docs/PRIVACIDADE.md) explica as opções de retenção, os limites da demonstração e como proteger a cópia exportada.
 
-## Escopo consciente
+## Testar e migrar
 
-As notificações são adapters simulados por log; isso mantém o laboratório autocontido. Em produção, implementações reais fariam I/O assíncrono com retentativa, idempotência e dead-letter queue. Autenticação e PostgreSQL também seriam responsabilidades da camada de implantação, não dos padrões demonstrados aqui.
+Execute `./mvnw.cmd verify` no PowerShell ou `mvn verify` com Maven 3.10 e JDK 17. A suíte usa bancos de teste. [SchemaMigrationTest](src/test/java/com/financeflow/security/SchemaMigrationTest.java) verifica que o registro sem titular da V1 continua em quarentena e que duas compras do mesmo titular na V2 chegam à V3 com os dados originais e sem chaves de reenvio.
 
-## Autor
-
-**Mauricio Taguchi** · [LinkedIn](https://www.linkedin.com/in/mauriciotaguchi/) · [GitHub](https://github.com/MauricioTaguchi)
+O Flyway não cria um baseline automaticamente. Antes de usar uma base existente, confira o esquema e teste a restauração de um backup em ambiente isolado. O [guia de acesso](docs/ACCESS_CONTROL.md) inclui o procedimento, exemplos com curl e os limites de privacidade. Para acesso fora da máquina, configure HTTPS e restrinja a rede.

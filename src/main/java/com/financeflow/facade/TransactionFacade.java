@@ -1,7 +1,6 @@
 package com.financeflow.facade;
 
 import com.financeflow.dto.TransactionRequest;
-import com.financeflow.entity.Transaction;
 import com.financeflow.service.TransactionService;
 import org.springframework.stereotype.Component;
 
@@ -14,12 +13,13 @@ public class TransactionFacade {
         this.transactionService = transactionService;
     }
 
-    public Transaction register(TransactionRequest request) {
+    public TransactionService.Registration register(TransactionRequest request, String key) {
         return transactionService.create(
                 request.description(),
                 request.value(),
                 request.category(),
-                request.notificationType()
+                request.notificationType(),
+                key
         );
     }
 }

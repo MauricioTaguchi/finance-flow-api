@@ -1,0 +1,229 @@
+package com.financeflow.security;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@SpringBootTest(properties = "app.retention.review-after-days=30")
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
+class PrivacyAndRetriesIntegrationTest {
+    static final String ADMIN = "Bearer " + TokenCodec.generate();
+    static final String REQUEST = "/me/erasure-requests";
+    static final String QUEUE = "/admin/erasure-requests";
+    static final String CONFIRM = "{\"confirm\":true}";
+    static final String READY = "{\"decision\":\"READY_FOR_MANUAL_ERASURE\"}";
+    static final String PURCHASE = """
+        {"description":"Private entry","category":"market","value":10.125,"notificationType":"EMAIL"}
+        """;
+
+    @DynamicPropertySource
+    static void configure(DynamicPropertyRegistry settings) {
+        settings.add("app.bootstrap.admin-token", () -> ADMIN.substring(7));
+        settings.add("spring.datasource.url", () -> "jdbc:h2:mem:privacy-test");
+    }
+
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactionManager;
+
+    record Account(UUID id, String auth) {}
+
+    Account account(String role) throws Exception {
+        var body = json.writeValueAsString(Map.of("username", "test-" + UUID.randomUUID(), "role", role));
+        JsonNode response = read(send(ADMIN, "/admin/principals", body).andExpect(status().isCreated()));
+        return new Account(UUID.fromString(response.at("/principal/id").asText()), "Bearer " + response.get("token").asText());
+    }
+
+    ResultActions send(String auth, String path, String body) throws Exception {
+        return mvc.perform(post(path).header("Authorization", auth).contentType("application/json").content(body));
+    }
+
+    ResultActions purchase(Account owner, String key, String body) throws Exception {
+        return mvc.perform(post("/transactions").header("Authorization", owner.auth)
+                .header("Idempotency-Key", key).contentType("application/json").content(body));
+    }
+
+    JsonNode read(ResultActions result) throws Exception {
+        return json.readTree(result.andReturn().getResponse().getContentAsByteArray());
+    }
+
+    @Test void authenticationAndRoleBoundaries() throws Exception {
+        for (String path : List.of("/me/export", REQUEST, QUEUE, "/admin/retention-review")) {
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        }
+        mvc.perform(post(REQUEST).contentType("application/json").content(CONFIRM)).andExpect(status().isUnauthorized());
+        Account user = account("USER");
+        mvc.perform(get(QUEUE).header("Authorization", user.auth)).andExpect(status().isForbidden());
+        mvc.perform(get("/admin/retention-review").header("Authorization", user.auth)).andExpect(status().isForbidden());
+        send(user.auth, QUEUE + "/" + UUID.randomUUID() + "/review", READY).andExpect(status().isForbidden());
+        send(ADMIN, "/admin/principals/" + user.id + "/revoke", "").andExpect(status().isNoContent());
+        mvc.perform(get("/me/export").header("Authorization", user.auth)).andExpect(status().isUnauthorized());
+        send(user.auth, REQUEST, CONFIRM).andExpect(status().isUnauthorized());
+    }
+
+    @Test void exportsArePrivateAndNeverReturnSecretsOrQuarantinedRows() throws Exception {
+        Account owner = account("USER");
+        Account other = account("USER");
+        var key = UUID.randomUUID().toString();
+        purchase(owner, key, PURCHASE).andExpect(status().isCreated());
+        purchase(other, key, PURCHASE.replace("Private entry", "Other account")).andExpect(status().isCreated());
+        jdbc.update("""
+            INSERT INTO transactions(description,category,transaction_value,created_at)
+            VALUES ('Quarantine','PRIVATE',4,CURRENT_TIMESTAMP)
+            """);
+        send(owner.auth, REQUEST, CONFIRM).andExpect(status().isAccepted());
+        var data = read(mvc.perform(get("/me/export").param("ownerId", other.id.toString())
+                        .header("Authorization", owner.auth))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.account.id").value(owner.id.toString()))
+                .andExpect(jsonPath("$.transactions.length()").value(1))
+                .andExpect(jsonPath("$.transactions[0].description").value("Private entry"))
+                .andExpect(jsonPath("$.transactions[0].notificationType").value("EMAIL"))
+                .andExpect(jsonPath("$.erasureRequests.length()").value(1)));
+        assertThat(data.toString()).doesNotContain("Other account", "Quarantine", other.id.toString(),
+                key, owner.auth.substring(7), TokenCodec.hash(owner.auth.substring(7)), "token", "Hash", "ownerId");
+        for (String auth : List.of(other.auth, ADMIN)) {
+            var foreign = read(mvc.perform(get("/me/export").header("Authorization", auth)).andExpect(status().isOk()));
+            assertThat(foreign.toString()).doesNotContain(owner.id.toString(), "Private entry", "Quarantine");
+            assertThat(foreign.get("erasureRequests")).isEmpty();
+        }
+    }
+
+    @Test void explicitConfirmationAndSeparateReviewerRequired() throws Exception {
+        var owner = account("ADMIN");
+        for (String body : List.of("{}", "{\"confirm\":false}", "{\"confirm\":\"true\"}", "{\"confirm\":1}",
+                "{\"confirm\":false,\"confirm\":true}", "{\"confirm\":true,\"confirm\":false}",
+                "{\"confirm\":true,\"ownerId\":\"" + owner.id + "\"}")) {
+            send(owner.auth, REQUEST, body).andExpect(status().isBadRequest());
+        }
+        mvc.perform(get(REQUEST).header("Authorization", owner.auth)).andExpect(jsonPath("$").isEmpty());
+        var receipt = read(send(owner.auth, REQUEST, CONFIRM).andExpect(status().isAccepted())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.status").value("PENDING")));
+        assertThat(read(send(owner.auth, REQUEST, CONFIRM))).isEqualTo(receipt);
+        String path = QUEUE + "/" + receipt.get("id").asText() + "/review";
+        send(owner.auth, path, READY).andExpect(status().isForbidden());
+        send(ADMIN, path, "{\"decision\":\"DEFERRED\"}").andExpect(status().isBadRequest());
+        send(ADMIN, path, "{\"decision\":\"DEFERRED\",\"reviewOn\":\"2001-01-01\"}")
+                .andExpect(status().isBadRequest());
+        String next = LocalDate.now(ZoneOffset.UTC).plusDays(10).toString();
+        send(ADMIN, path, "{\"decision\":\"DEFERRED\",\"reviewOn\":\"" + next + "\"}")
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reviewOn").value(next));
+        send(ADMIN, path, READY).andExpect(status().isOk());
+        send(ADMIN, path, READY).andExpect(status().isConflict());
+        mvc.perform(get(REQUEST).header("Authorization", owner.auth))
+                .andExpect(jsonPath("$[0].status").value("READY_FOR_MANUAL_ERASURE"))
+                .andExpect(jsonPath("$[0].reviewedBy").doesNotExist());
+        var queue = read(mvc.perform(get(QUEUE).header("Authorization", ADMIN)).andExpect(status().isOk()));
+        assertThat(queue.toString()).contains(owner.id.toString()).doesNotContain("description", "value", "username", "token");
+    }
+
+    @Test void reviewThresholdDoesNotDeleteEvenAfterAuthorization() throws Exception {
+        Account owner = account("USER");
+        purchase(owner, "retention", PURCHASE).andExpect(status().isCreated());
+        jdbc.update("UPDATE transactions SET created_at = TIMESTAMP '2000-01-01 12:00:00' WHERE owner_id = ?", owner.id);
+        jdbc.update("""
+                INSERT INTO transactions(description,category,transaction_value,created_at)
+                VALUES ('Old legacy','OLD',10,TIMESTAMP '2000-01-01 12:00:00')
+                """);
+        JsonNode receipt = read(send(owner.auth, REQUEST, CONFIRM));
+        send(ADMIN, QUEUE + "/" + receipt.get("id").asText() + "/review", READY).andExpect(status().isOk());
+        mvc.perform(get("/admin/retention-review").header("Authorization", ADMIN))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.configured").value(true))
+                .andExpect(jsonPath("$.transactions").value(2)).andExpect(jsonPath("$.unassigned").value(1));
+        mvc.perform(get("/me/export").header("Authorization", owner.auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.transactions.length()").value(1));
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void sameKeyIsScopedToStableOwnerAndCanonicalPurchase(CapturedOutput output) throws Exception {
+        var a = account("USER");
+        var b = account("USER");
+        String key = UUID.randomUUID().toString();
+        purchase(a, key, PURCHASE.replace("EMAIL", "FAX")).andExpect(status().isBadRequest());
+        purchase(a, "bad key", PURCHASE).andExpect(status().isBadRequest());
+        purchase(a, "x".repeat(129), PURCHASE).andExpect(status().isBadRequest());
+        var original = read(purchase(a, key, PURCHASE).andExpect(status().isCreated()));
+        assertThat(original.toString()).doesNotContain("retry", "ownerId", key);
+        var rotated = read(send(ADMIN, "/admin/principals/" + a.id + "/rotate-token", ""));
+        var refreshed = new Account(a.id, "Bearer " + rotated.get("token").asText());
+        String normalized = PURCHASE.replace("10.125", "10.13").replace("market", "MARKET").replace("EMAIL", "email");
+        assertThat(read(purchase(refreshed, key, normalized).andExpect(status().isOk()))).isEqualTo(original);
+        purchase(refreshed, key, PURCHASE.replace("EMAIL", "PUSH")).andExpect(status().isConflict());
+        purchase(refreshed, key, PURCHASE.replace("10.125", "11")).andExpect(status().isConflict());
+        purchase(b, key, PURCHASE).andExpect(status().isCreated());
+        assertThat(output.getAll().split("\\[EMAIL]", -1)).hasSize(3);
+        assertThat(output.getAll()).doesNotContain(key, "Private entry", "[PUSH]");
+        assertThat(jdbc.queryForObject("SELECT retry_key_hash FROM transactions WHERE owner_id = ?", String.class, a.id))
+                .matches("[a-f0-9]{64}").doesNotContain(key);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void rollbackLeavesTheRetryKeyAvailableWithoutNotification(CapturedOutput output) throws Exception {
+        var owner = account("USER");
+        var key = UUID.randomUUID().toString();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            try {
+                purchase(owner, key, PURCHASE).andExpect(status().isCreated());
+            } catch (Exception failure) {
+                throw new AssertionError(failure);
+            }
+            status.setRollbackOnly();
+        });
+        assertThat(output.getAll()).doesNotContain("[EMAIL]");
+        purchase(owner, key, PURCHASE).andExpect(status().isCreated());
+        assertThat(output.getAll()).containsOnlyOnce("[EMAIL]");
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void concurrentRetriesNotifyAndStoreOnlyOnce(CapturedOutput output) throws Exception {
+        Account owner = account("USER");
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var tasks = java.util.stream.IntStream.range(0, 2).mapToObj(i -> executor.submit(() -> {
+                start.await();
+                return purchase(owner, "same-key", PURCHASE).andReturn().getResponse().getStatus();
+            })).toList();
+            start.countDown();
+            assertThat(List.of(tasks.get(0).get(10, TimeUnit.SECONDS), tasks.get(1).get(10, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 201);
+        } finally {
+            executor.shutdownNow();
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM transactions WHERE owner_id = ?", Integer.class, owner.id))
+                .isEqualTo(1);
+        assertThat(output.getAll().split("\\[EMAIL]", -1)).hasSize(2);
+    }
+}

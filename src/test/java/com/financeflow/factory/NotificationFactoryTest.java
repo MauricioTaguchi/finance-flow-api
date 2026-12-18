@@ -24,7 +24,8 @@ class NotificationFactoryTest {
     @Test
     void rejectsUnknownAndEmptyTypes() {
         NotificationFactory factory = new NotificationFactory(List.of());
-        assertThatThrownBy(() -> factory.getStrategy("FAX")).hasMessageContaining("inválido");
+        assertThatThrownBy(() -> factory.getStrategy("FAX")).hasMessageContaining("inválido")
+                .hasMessageNotContaining("FAX");
         assertThatThrownBy(() -> factory.getStrategy(" ")).hasMessageContaining("obrigatório");
     }
 }
