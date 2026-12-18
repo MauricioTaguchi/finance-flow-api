@@ -22,7 +22,7 @@ public class PrincipalAdministration {
     }
 
     public record PrincipalView(UUID id, String username, PrincipalRole role, boolean active, Instant createdAt) {
-        static PrincipalView from(AuthPrincipal principal) {
+        public static PrincipalView from(AuthPrincipal principal) {
             return new PrincipalView(principal.getId(), principal.getUsername(), principal.getRole(),
                 principal.isActive(), principal.getCreatedAt());
         }

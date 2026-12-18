@@ -1,12 +1,12 @@
 package com.financeflow.security;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -32,10 +32,17 @@ class AccessControlIntegrationTest {
     static void settings(DynamicPropertyRegistry properties) {
         properties.add("app.bootstrap.admin-token", () -> ADMIN);
         properties.add("spring.datasource.url", () -> "jdbc:h2:mem:access-control-test");
+        properties.add("app.retention.review-after-days", () -> "");
     }
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
     @Autowired JdbcTemplate jdbc;
+
+    @Test void noRetentionIntervalIsAssumedByDefault() throws Exception {
+        mvc.perform(get("/admin/retention-review").header("Authorization", "Bearer " + ADMIN))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.configured").value(false))
+                .andExpect(jsonPath("$.transactions").doesNotExist());
+    }
 
     record Account(UUID id, String token) { }
 

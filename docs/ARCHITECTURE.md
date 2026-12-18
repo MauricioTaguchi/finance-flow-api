@@ -19,7 +19,9 @@ flowchart TD
     L -->|Não| R["HTTP 400, sem gravação"]
     L -->|Sim| V{"Canal cadastrado?"}
     V -->|Não| R
-    V -->|Sim| G["Repository: salvar com o proprietário"]
+    V -->|Sim| K{"Chave já usada pelo titular?"}
+    K -->|Sim| T["200 para repetição ou 409 para conteúdo diferente"]
+    K -->|Não| G["Repository: salvar com o proprietário"]
     G --> H["Commit da transação"]
     H --> I["Notificação simulada após commit"]
 ```
@@ -36,7 +38,9 @@ A entidade valida os textos normalizados contra `VARCHAR(255)`, inclusive quando
 | Observer | desacopla persistência e notificação por evento de domínio |
 | Repository | abstrai armazenamento e consultas JPA por proprietário |
 
-O serviço inclui o canal já validado em `TransactionCreatedEvent`. O listener chama `send` em `AFTER_COMMIT`. Se houver rollback, o listener não executa. Cada canal simulado registra uma mensagem fixa, sem incluir o conteúdo da transação ou a identidade do proprietário.
+O cabeçalho opcional `Idempotency-Key` aceita de 1 a 128 letras ASCII, números e os caracteres `.`, `_`, `:` e `-`. O serviço bloqueia a linha da conta durante a gravação, confere novamente o token e procura o hash da chave no escopo do UUID autenticado. Uma restrição de unicidade protege o par no banco. A comparação considera valor arredondado, textos normalizados e canal. Um rollback libera a chave junto com a compra.
+
+O serviço inclui somente o canal já validado em `TransactionCreatedEvent`. O listener chama `send` em `AFTER_COMMIT`. Se houver rollback, o listener não executa. Cada canal simulado registra uma mensagem fixa, sem incluir o conteúdo da transação ou a identidade do proprietário.
 
 Essa separação resolve a ordem das operações. Se um provedor real ficar indisponível depois do commit, o lançamento já estará salvo. Para garantir novas tentativas, seria necessário persistir também o aviso pendente e controlar envios duplicados.
 
@@ -50,7 +54,7 @@ O papel administrativo não fornece uma listagem global de transações nem reat
 
 O primeiro administrador exige `APP_BOOTSTRAP_ADMIN_TOKEN` forte e sem valor padrão. `APP_BOOTSTRAP_ADMIN_USERNAME` permite escolher o nome inicial; seu padrão é `bootstrap-admin`. O bootstrap cria uma identidade somente na primeira inicialização de um banco sem principais. Ele não redefine a credencial de uma identidade existente.
 
-A inicialização falha se o banco novo não receber um token válido ou se uma base existente não possuir administrador ativo com credencial. O console H2 está desativado. Flyway aplica `V1` e `V2`; Hibernate valida o esquema, sem tentar atualizá-lo. Baseline automático está desativado. O padrão H2 em memória continua efêmero; uma URL de banco persistente deve ser configurada para manter principais entre reinicializações.
+A inicialização falha se o banco novo não receber um token válido ou se uma base existente não possuir administrador ativo com credencial. O console H2 está desativado. Flyway aplica `V1`, `V2` e `V3`. Hibernate valida o esquema, sem tentar atualizá-lo. Baseline automático está desativado. O padrão H2 em memória continua efêmero; uma URL de banco persistente deve ser configurada para manter principais entre reinicializações.
 
 Transações legadas podem conservar proprietário nulo para permitir a evolução do esquema sem inventar titularidade. Essas linhas ficam em quarentena: as consultas da API só retornam registros vinculados ao principal autenticado. A existência de uma conta administrativa não autoriza adotar todos os registros anteriores.
 
@@ -60,4 +64,4 @@ O operador deve revisar uma base legada e seu backup antes de um baseline manual
 
 Não há concessão de propriedade por e-mail, CPF ou nome de exibição. Também não há autorização compartilhada por organização, leitura financeira global para suporte ou autoatendimento para recuperação de token.
 
-Este incremento não implementa política de privacidade, avisos de finalidade, registro de aceite, pedidos de acesso, exportação integral por titular, eliminação/anonimização ou inventário de operadores. Identidade autenticada e isolamento dos registros são controles de acesso; não substituem essas rotinas.
+O [guia de privacidade](PRIVACIDADE.md) descreve a exportação da própria conta e o protocolo de eliminação. A aplicação não decide bases legais, não executa exclusões automáticas e não controla a retenção de backups externos.

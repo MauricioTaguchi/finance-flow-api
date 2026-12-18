@@ -4,7 +4,15 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
+    groups:
+      maven-patches:
+        patterns: ["*"]
+        update-types: [patch]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: monthly
+    groups:
+      actions-patches:
+        patterns: ["*"]
+        update-types: [patch]

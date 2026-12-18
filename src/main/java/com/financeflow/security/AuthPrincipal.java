@@ -1,5 +1,6 @@
 package com.financeflow.security;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import java.time.Instant;
 import java.util.UUID;
@@ -36,6 +37,7 @@ public class AuthPrincipal {
     public String getUsername() { return username; }
     public PrincipalRole getRole() { return role; }
     public boolean isActive() { return active; }
+    @JsonIgnore
     public String getTokenHash() { return tokenHash; }
     public Instant getCreatedAt() { return createdAt; }
     public void rotateToken(String hash) { tokenHash = hash; active = true; }

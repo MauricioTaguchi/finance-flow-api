@@ -33,6 +33,14 @@ public class Transaction {
     @Column(name = "owner_id")
     private UUID ownerId;
 
+    @JsonIgnore
+    @Column(name = "retry_key_hash", length = 64, updatable = false)
+    private String retryKeyHash;
+
+    @JsonIgnore
+    @Column(name = "retry_channel", length = 16, updatable = false)
+    private String retryChannel;
+
     @Column(nullable = false, length = TEXT_LIMIT)
     private String description;
 
@@ -87,6 +95,21 @@ public class Transaction {
 
     @JsonIgnore
     public UUID getOwnerId() { return ownerId; }
+
+    @JsonIgnore
+    public String getRetryChannel() { return retryChannel; }
+
+    public void rememberRetry(String hash, String channel) {
+        if (id != null || retryKeyHash != null) throw new IllegalStateException("Retry already registered.");
+        retryKeyHash = hash;
+        retryChannel = channel;
+    }
+
+    public boolean matchesRetry(Transaction candidate, String channel) {
+        return ownerId.equals(candidate.ownerId) && description.equals(candidate.description)
+                && value.compareTo(candidate.value) == 0 && category.equals(candidate.category)
+                && channel.equals(retryChannel);
+    }
 
     public String getDescription() {
         return description;

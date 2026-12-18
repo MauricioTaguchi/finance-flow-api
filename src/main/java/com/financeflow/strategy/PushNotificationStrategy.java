@@ -1,6 +1,5 @@
 package com.financeflow.strategy;
 
-import com.financeflow.entity.Transaction;
 import org.springframework.stereotype.Component;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,7 +9,7 @@ public class PushNotificationStrategy implements NotificationStrategy {
     private static final Logger LOGGER = LoggerFactory.getLogger(PushNotificationStrategy.class);
 
     @Override
-    public void send(Transaction transaction) {
+    public void send() {
         LOGGER.info("[PUSH] Notificação simulada após confirmação da transação.");
     }
 

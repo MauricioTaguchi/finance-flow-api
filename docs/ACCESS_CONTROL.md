@@ -135,6 +135,7 @@ O esquema é controlado pelo Flyway:
 |---|---|
 | `V1` | estrutura de transações correspondente ao modelo legado |
 | `V2` | tabela `auth_principals` e referência de proprietário das transações |
+| `V3` | protocolos de eliminação e chave de reenvio por titular, sem preencher lançamentos antigos |
 
 `spring.jpa.hibernate.ddl-auto=validate` impede atualização implícita do esquema pelo Hibernate. `spring.flyway.baseline-on-migrate=false` impede assumir automaticamente que uma base preexistente corresponde à versão esperada.
 
@@ -144,7 +145,7 @@ Para banco novo e vazio, a inicialização executa as migrações normalmente. P
 2. Interrompa gravadores e produza um backup consistente. Verifique a restauração em ambiente isolado; conserve uma cópia imutável do original.
 3. Compare tabelas, colunas, tipos, constraints, sequência de IDs e dados com o script `V1` entregue nesta versão. Confirme que não existe histórico Flyway incompatível.
 4. Se a base corresponder exatamente ao estado representado por `V1`, um operador autorizado pode executar **baseline explícito na versão `1`** usando uma instalação Flyway compatível e as credenciais do banco. O baseline registra o estado inicial; ele não reconstrói a tabela existente nem confirma que seus dados estão corretos.
-5. Teste a aplicação de `V2` e a inicialização na cópia restaurada. Verifique contagem de transações, integridade das referências e ausência de exposição de registros sem proprietário.
+5. Teste a aplicação de `V2` e `V3` e a inicialização na cópia restaurada. Verifique contagem de transações, integridade das referências e ausência de exposição de registros sem proprietário.
 6. Somente após essa validação, repita o procedimento aprovado na base original com sua janela de manutenção e plano de retorno. Para o primeiro bootstrap dos principais, injete o token forte pelo mecanismo de segredos da implantação.
 
 Exemplo de **operação manual**, somente após as verificações acima:
@@ -161,12 +162,14 @@ Configure URL, usuário e credencial de modo seguro na instalação Flyway usada
 
 Na raiz do projeto, execute `mvn -Dtest=SchemaMigrationTest,AccessControlIntegrationTest test` com JDK 17. No PowerShell, use `.\mvnw.cmd "-Dtest=SchemaMigrationTest,AccessControlIntegrationTest" test`.
 
-`SchemaMigrationTest` cria um arquivo H2 temporário com o esquema V1 e uma transação sintética. O teste confirma a recusa da migração sem histórico, executa o baseline explícito nessa cópia e aplica V2. Ao reabrir o arquivo, verifica que nenhuma migração é repetida e que o registro conserva os campos originais e continua sem proprietário. O ensaio não atesta a compatibilidade de uma instalação externa.
+`SchemaMigrationTest` cria um arquivo H2 temporário com o esquema V1 e uma transação sintética. O teste confirma a recusa da migração sem histórico, executa o baseline explícito nessa cópia e aplica V2 e V3. Ao reabrir o arquivo, verifica que nenhuma migração é repetida e que o registro conserva os campos originais e continua sem proprietário. O ensaio não atesta a compatibilidade de uma instalação externa.
 
 `AccessControlIntegrationTest` usa outro banco H2 em memória. Confere o isolamento das contas, a quarentena de transações legadas, a troca de credenciais e o conteúdo dos logs das notificações.
+
+Para conferir os scripts SQL em PostgreSQL, disponibilize `initdb` e `postgres` no PATH e rode `python3 scripts/test_postgres_migrations.py` como usuário comum. O ensaio cria um diretório temporário e usa o modo de usuário único, sem conexão externa. Verifica as três migrações, a preservação do legado e as restrições de reenvio e revisão. A aplicação usa H2. O ensaio PostgreSQL verifica o SQL separadamente, sem executar Spring ou Flyway nesse banco.
 
 ## Limites de privacidade
 
 As notificações simuladas registram apenas o canal e uma mensagem fixa. Logs antigos podem conter descrições e valores financeiros. Restrinja o acesso a esses arquivos e avalie a retenção conforme as obrigações aplicáveis. A mudança preserva os registros existentes.
 
-Avisos de finalidade, política versionada, registro de ciência ou consentimento, exportação e eliminação por titular, retenção de logs e backups e inventário de destinatários continuam fora do escopo desta etapa.
+Consulte o [guia de privacidade](PRIVACIDADE.md) para exportação pelo titular, revisão de pedidos de eliminação e controle de retenção. O operador continua responsável pelos prazos, pela execução manual e pelos registros externos.

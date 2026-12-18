@@ -10,4 +10,5 @@ public interface TransactionRepository extends Repository<Transaction, Long> {
     Transaction save(Transaction transaction);
     List<Transaction> findByOwnerIdOrderByIdDesc(UUID ownerId);
     Optional<Transaction> findByIdAndOwnerId(Long id, UUID ownerId);
+    Optional<Transaction> findByOwnerIdAndRetryKeyHash(UUID ownerId, String retryKeyHash);
 }

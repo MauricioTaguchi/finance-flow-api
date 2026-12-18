@@ -9,6 +9,6 @@ public class TransactionEventListener {
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void handle(TransactionCreatedEvent event) {
-        event.channel().send(event.transaction());
+        event.channel().send();
     }
 }

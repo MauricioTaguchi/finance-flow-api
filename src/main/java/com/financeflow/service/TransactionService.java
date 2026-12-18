@@ -5,6 +5,7 @@ import com.financeflow.event.TransactionCreatedEvent;
 import com.financeflow.factory.NotificationFactory;
 import com.financeflow.repository.TransactionRepository;
 import com.financeflow.security.CurrentPrincipal;
+import com.financeflow.security.TokenCodec;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.context.ApplicationEventPublisher;
@@ -35,12 +36,15 @@ public class TransactionService {
         this.notifications = notifications;
     }
 
+    public record Registration(Transaction transaction, boolean replayed) { }
+
     @Transactional
-    public Transaction create(
+    public Registration create(
             String description,
             BigDecimal value,
             String category,
-            String notificationType
+            String notificationType,
+            String key
     ) {
         Transaction transaction = new Transaction(
                 current.require().id(),
@@ -52,11 +56,26 @@ public class TransactionService {
 
         // Reject an unknown channel while the request can still fail without a write.
         var channel = notifications.getStrategy(notificationType);
+        if (key != null && !key.matches("[A-Za-z0-9._:-]{1,128}")) {
+            throw new IllegalArgumentException("Idempotency-Key inválida.");
+        }
+        var ownerId = current.lockActive().getId();
+        if (key != null) {
+            String hash = TokenCodec.hash("tx:" + ownerId + ":" + key);
+            var previous = repository.findByOwnerIdAndRetryKeyHash(ownerId, hash);
+            if (previous.isPresent()) {
+                if (!previous.get().matchesRetry(transaction, channel.getType())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Chave usada em outra transação.");
+                }
+                return new Registration(previous.get(), true);
+            }
+            transaction.rememberRetry(hash, channel.getType());
+        }
         Transaction savedTransaction = repository.save(transaction);
 
-        eventPublisher.publishEvent(new TransactionCreatedEvent(savedTransaction, channel));
+        eventPublisher.publishEvent(new TransactionCreatedEvent(channel));
 
-        return savedTransaction;
+        return new Registration(savedTransaction, false);
     }
 
     @Transactional(readOnly = true)
