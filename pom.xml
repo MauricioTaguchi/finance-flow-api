@@ -53,6 +53,15 @@
         </dependency>
 
         <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
             <groupId>com.h2database</groupId>
             <artifactId>h2</artifactId>
             <scope>runtime</scope>
@@ -83,6 +92,27 @@
                 <executions>
                     <execution><goals><goal>prepare-agent</goal></goals></execution>
                     <execution><id>report</id><phase>test</phase><goals><goal>report</goal></goals></execution>
+                    <execution>
+                        <id>financial-coverage</id>
+                        <phase>verify</phase>
+                        <goals><goal>check</goal></goals>
+                        <configuration>
+                            <rules><rule>
+                                <element>CLASS</element>
+                                <includes>
+                                    <include>com.financeflow.service.TransactionService</include>
+                                    <include>com.financeflow.entity.Transaction</include>
+                                    <include>com.financeflow.event.NotificationOutbox</include>
+                                    <include>com.financeflow.privacy.PrivacyService</include>
+                                    <include>com.financeflow.security.AccountRequestLimitFilter</include>
+                                </includes>
+                                <limits>
+                                    <limit><counter>LINE</counter><value>COVEREDRATIO</value><minimum>0.85</minimum></limit>
+                                    <limit><counter>BRANCH</counter><value>COVEREDRATIO</value><minimum>0.70</minimum></limit>
+                                </limits>
+                            </rule></rules>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
         </plugins>

@@ -56,7 +56,7 @@ class SchemaMigrationTest {
         Flyway migration = Flyway.configure().dataSource(url, "sa", "").baselineVersion("1").load();
         assertThatThrownBy(migration::migrate).isInstanceOf(FlywayException.class);
         migration.baseline();
-        assertThat(migration.migrate().migrationsExecuted).isEqualTo(3);
+        assertThat(migration.migrate().migrationsExecuted).isEqualTo(4);
 
         Flyway restarted = Flyway.configure().dataSource(url, "sa", "").load();
         assertThat(restarted.migrate().migrationsExecuted).isZero();
@@ -155,6 +155,32 @@ class SchemaMigrationTest {
                 .isInstanceOf(DataIntegrityViolationException.class);
         assertThatThrownBy(() -> jdbc.update("UPDATE erasure_review_history SET review_on = NULL WHERE status = 'DEFERRED'"))
                 .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test void v5StartsWithNoPendingWorkAndRequiresOneValidChannelPerPurchase() throws Exception {
+        String url = "jdbc:h2:mem:outbox_" + UUID.randomUUID();
+        try (var connection = DriverManager.getConnection(url, "sa", "")) {
+            Flyway.configure().dataSource(url, "sa", "").target("4").load().migrate();
+            var jdbc = new JdbcTemplate(new DriverManagerDataSource(url, "sa", ""));
+            jdbc.update("""
+                    INSERT INTO transactions (description, transaction_value, category, created_at)
+                    VALUES ('old', 1, 'TEST', CURRENT_TIMESTAMP)
+                    """);
+            var original = jdbc.queryForList("SELECT * FROM transactions");
+            var migration = Flyway.configure().dataSource(url, "sa", "").load();
+            assertThat(migration.migrate().migrationsExecuted).isOne();
+            assertThat(jdbc.queryForList("SELECT * FROM transactions")).isEqualTo(original);
+            assertThat(jdbc.queryForList("SELECT * FROM notification_outbox")).isEmpty();
+            String insert = "INSERT INTO notification_outbox (transaction_id, channel) VALUES (?, ?)";
+            assertThatThrownBy(() -> jdbc.update(insert, 999, "EMAIL")).isInstanceOf(DataIntegrityViolationException.class);
+            assertThatThrownBy(() -> jdbc.update(insert, 1, "UNKNOWN")).isInstanceOf(DataIntegrityViolationException.class);
+            assertThat(jdbc.update(insert, 1, "EMAIL")).isOne();
+            assertThatThrownBy(() -> jdbc.update(insert, 1, "SMS")).isInstanceOf(DuplicateKeyException.class);
+            assertThatThrownBy(() -> jdbc.update("UPDATE notification_outbox SET attempts = -1"))
+                    .isInstanceOf(DataIntegrityViolationException.class);
+            assertThat(migration.migrate().migrationsExecuted).isZero();
+            assertThat(jdbc.queryForObject("SELECT attempts FROM notification_outbox", Long.class)).isZero();
+        }
     }
 
     @Test void freshDatabaseAndManagedLegacyMigrationPreserveQuarantine() throws Exception {
