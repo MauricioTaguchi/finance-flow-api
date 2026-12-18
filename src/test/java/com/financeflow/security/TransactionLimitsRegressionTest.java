@@ -19,6 +19,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -69,6 +70,38 @@ class TransactionLimitsRegressionTest {
         assertThat(status).isEqualTo(400);
         assertThat(output.getAll()).doesNotContain("D".repeat(16), "C".repeat(16),
                 "10000000000000.00", "9999999999999.995", "[EMAIL]");
+    }
+
+    @Test
+    void purchaseFieldsRequireTheirDeclaredJsonTypes() throws Exception {
+        long before = count();
+        String purchase = """
+                {"description":%s,"category":%s,"value":%s,"notificationType":"EMAIL"}
+                """;
+        for (String scalar : List.of("123", "12.5", "true")) {
+            assertThat(post("/transactions", purchase.formatted(scalar, "\"TEST\"", 10))).isEqualTo(400);
+            assertThat(post("/transactions", purchase.formatted("\"test\"", scalar, 10))).isEqualTo(400);
+        }
+        for (String value : List.of("\"10\"", "\"10.25\"", "true")) {
+            assertThat(submit(4, 4, value, "EMAIL")).isEqualTo(400);
+        }
+        assertThat(count()).isEqualTo(before);
+        assertThat(submit(4, 4, "10", "EMAIL")).isEqualTo(201);
+        assertThat(submit(4, 4, "10.25", "EMAIL")).isEqualTo(201);
+        assertThat(count()).isEqualTo(before + 2);
+    }
+
+    @Test
+    void usernamesMustBeJsonStrings() throws Exception {
+        String count = "SELECT COUNT(*) FROM auth_principals";
+        long before = jdbc.queryForObject(count, Long.class);
+        for (String scalar : List.of("123", "12.5", "true")) {
+            String body = """
+                    {"username":%s,"role":"USER"}
+                    """.formatted(scalar);
+            assertThat(post("/admin/principals", body)).isEqualTo(400);
+        }
+        assertThat(jdbc.queryForObject(count, Long.class)).isEqualTo(before);
     }
 
     @Test

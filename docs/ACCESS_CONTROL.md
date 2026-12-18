@@ -163,7 +163,9 @@ Configure URL, usuário e credencial de modo seguro na instalação Flyway usada
 
 Na raiz do projeto, execute `./mvnw -Dtest=SchemaMigrationTest,AccessControlIntegrationTest test` com JDK 17. No PowerShell, use `.\mvnw.cmd "-Dtest=SchemaMigrationTest,AccessControlIntegrationTest" test`.
 
-`SchemaMigrationTest` usa arquivos H2 temporários. Confere a recusa da migração sem histórico, o baseline explícito da V1 e a aplicação das versões seguintes pelo Flyway. Ao reabrir a base, verifica que nenhuma migração se repete e que a compra sem titular mantém os dados originais. Outros dois testes partem de uma V2 com duas compras do mesmo titular e de uma V3 com pedidos pendentes, adiados e encaminhados para eliminação manual.
+O projeto fixa o Flyway 13.15.0 para usar o H2 2.5.252 gerenciado pelo Spring Boot. A inicialização falha se faltar o diretório de migrações ou se o nome de um script for inválido. O comando `clean` do Flyway permanece desabilitado.
+
+`SchemaMigrationTest` usa H2 em memória e arquivos temporários. O teste verifica se o Flyway reconhece a versão do H2 e recusa um histórico com checksum divergente. Também cobre o baseline explícito da V1, a preservação de compras da V2 e as decisões de privacidade da V3. Ao reabrir a base, confere que nenhuma migração se repete e que a compra sem titular mantém os dados originais.
 
 `AccessControlIntegrationTest` usa outro banco H2 em memória. Confere o isolamento das contas, a quarentena de transações legadas, a troca de credenciais e o conteúdo dos logs das notificações.
 

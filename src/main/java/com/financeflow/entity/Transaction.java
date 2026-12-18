@@ -67,27 +67,34 @@ public class Transaction {
             String category,
             LocalDateTime createdAt
     ) {
-        if (description == null || description.isBlank()) {
-            throw new IllegalArgumentException("A descrição é obrigatória.");
-        }
+        this.description = normalizeLabel(description, "descrição");
         if (value == null || value.compareTo(ONE_CENT) < 0) {
             throw new IllegalArgumentException("O valor deve ser maior que zero e de pelo menos R$ 0,01.");
         }
         if (value.compareTo(OVERFLOW) >= 0) {
             throw new IllegalArgumentException("O valor arredondado deve ter até 13 dígitos antes dos centavos.");
         }
-        if (category == null || category.isBlank()) {
-            throw new IllegalArgumentException("A categoria é obrigatória.");
-        }
-        this.description = description.trim();
         this.value = value.setScale(2, RoundingMode.HALF_UP);
-        this.category = category.trim().toUpperCase(Locale.ROOT);
+        this.category = normalizeLabel(category, "categoria").toUpperCase(Locale.ROOT);
         if (this.description.length() > TEXT_LIMIT || this.category.length() > TEXT_LIMIT) {
             throw new IllegalArgumentException("Descrição e categoria devem ter até 255 caracteres cada.");
         }
         // Match TIMESTAMP(6) so the creation response and later reads agree.
         this.createdAt = (createdAt == null ? LocalDateTime.now(ZoneOffset.UTC) : createdAt)
                 .truncatedTo(ChronoUnit.MICROS);
+    }
+
+    private static String normalizeLabel(String text, String field) {
+        // Check before trim, which would silently remove leading or trailing controls.
+        if (text != null && text.codePoints().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("A " + field + " não pode conter caracteres de controle.");
+        }
+        String normalized = text == null ? "" : text.trim();
+        if (normalized.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c)
+                || Character.getType(c) == Character.FORMAT)) {
+            throw new IllegalArgumentException("A " + field + " é obrigatória.");
+        }
+        return normalized;
     }
 
     public Long getId() {

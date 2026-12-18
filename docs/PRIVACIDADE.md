@@ -65,6 +65,8 @@ Leia `request.id` e `request.version` na fila. Em `POST /admin/erasure-requests/
 | Adiar a primeira análise para uma data futura em UTC | `{"version":0,"decision":"DEFERRED","reviewOn":"AAAA-MM-DD"}` |
 | Encaminhar após consultar o primeiro adiamento | `{"version":1,"decision":"READY_FOR_MANUAL_ERASURE"}` |
 
+Ao adiar, envie `reviewOn` como texto no formato `AAAA-MM-DD`, sem horário. A data precisa existir no calendário e ser posterior ao dia atual em UTC. A API recusa números, listas e datas inválidas com HTTP 400 e mantém a versão do pedido.
+
 Cada decisão aceita avança a versão em uma unidade e registra o histórico na mesma transação. Se outro revisor já decidiu sobre aquela versão, a API devolve `409` e preserva a decisão existente. Consulte a fila novamente e reavalie o caso antes de agir. Um pedido já encaminhado para eliminação manual também devolve `409` em novas revisões. A equipe precisa acompanhar os prazos e executar o procedimento aprovado. Não há tarefa agendada.
 
 ### Histórico e retenção

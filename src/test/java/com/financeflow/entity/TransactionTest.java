@@ -1,6 +1,8 @@
 package com.financeflow.entity;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -9,6 +11,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TransactionTest {
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\0", " \0 ", "A\0B", "A\nB", "\u00a0", " \u200b\u2003\u00a0 "})
+    void rejectsControlCharactersAndInvisibleLabels(String text) {
+        assertThatThrownBy(() -> new Transaction(text, BigDecimal.TEN, "TEST", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Transaction("Test", BigDecimal.TEN, text, null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 
     @Test
     void validatesLengthsAfterTrimmingAndUppercasing() {
